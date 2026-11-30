@@ -99,7 +99,9 @@ details p,details li{max-width:72ch;color:var(--muted)}
 .sigbig.buy{color:var(--up)} .sigbig.sell{color:var(--down)} .sigbig.wait{color:var(--muted)}
 .tpslrow{display:flex;flex-wrap:wrap;gap:14px;align-items:stretch}
 .tpbox{border:2px solid currentColor;border-radius:8px;padding:10px 16px;display:flex;flex-direction:column;gap:2px;min-width:170px}
-.tpbox.tp{color:var(--up)} .tpbox.sl{color:var(--down)}
+.tpbox.tp{color:var(--up)} .tpbox.entry{color:var(--accent)}
+.tpstack{display:flex;flex-direction:column;gap:8px}
+.tpslrow .kv{order:3} .tpbox.sl{color:var(--down)}
 .tpbox .t{font-size:.75rem;text-transform:uppercase;letter-spacing:.06em}
 .tpbox .v{font-size:1.4rem;font-weight:600}
 .tpbox .s{font-size:.8rem;color:var(--muted)}
@@ -174,13 +176,16 @@ details p,details li{max-width:72ch;color:var(--muted)}
     <div class="sighead">
       <h2>Recommended take profit and stop loss</h2>
       <div class="seg" role="group" aria-label="Trade direction">
-        <button type="button" data-side="1" aria-pressed="true">Long (buy)</button>
+        <button type="button" data-side="0" aria-pressed="true">Latest arrow</button>
+        <button type="button" data-side="1" aria-pressed="false">Long (buy)</button>
         <button type="button" data-side="-1" aria-pressed="false">Short (sell)</button>
       </div>
     </div>
+    <div class="small" id="tpFrom"></div>
     <div class="tpslrow">
-      <div class="tpbox tp"><span class="t">Take profit</span><span class="v num" id="tpPrice">—</span><span class="s num" id="tpDist">—</span></div>
-      <div class="tpbox sl"><span class="t">Stop loss</span><span class="v num" id="slPrice">—</span><span class="s num" id="slDist">—</span></div>
+      <div class="tpbox entry"><span class="t" id="entryLbl">Entry</span><span class="v num" id="entryPrice">—</span><span class="s" id="entryStatus">—</span></div>
+      <div class="tpbox tp" id="tpBox"><span class="t">Take profit</span><span class="v num" id="tpPrice">—</span><span class="s num" id="tpDist">—</span></div>
+      <div class="tpbox sl" id="slBox"><span class="t">Stop loss</span><span class="v num" id="slPrice">—</span><span class="s num" id="slDist">—</span></div>
       <div class="kv small" style="flex:1 1 260px">
         <span class="muted">Reward to risk</span><span class="v" id="tpRR">—</span>
         <span class="muted">Hit take profit first, last ~2 days</span><span class="v" id="tpWin">—</span>
@@ -630,7 +635,7 @@ function setupVerdict(st){
   if (avg <= 0) return { ok: false, why: "Right often, but fees eat the gain" };
   return { ok: true, why: "Yes" };
 }
-let SIDE = 1;
+let SIDE = 0;
 document.querySelectorAll(".seg button[data-side]").forEach(b => b.addEventListener("click", () => {
   SIDE = +b.dataset.side;
   document.querySelectorAll(".seg button[data-side]").forEach(x => x.setAttribute("aria-pressed", String(+x.dataset.side === SIDE)));
@@ -650,12 +655,53 @@ function tpslLevels(px, side){
   const u = model.tpsl.q * Math.sqrt(5 * model.Vnow);
   return { ...b, u, tpP: px * Math.exp(side * b.tp * u), slP: px * Math.exp(-side * b.sl * u) };
 }
+// the most recent BUY/SELL arrow, its entry price and what happened since
+function latestArrow(){
+  const M = model.signal && model.signal.marks; if (!M || !M.length) return null;
+  const m = M[M.length - 1];
+  const k = bars.findIndex(b => b.t === m.t); if (k < 0) return null;
+  return { t: m.t, dir: m.dir, kind: m.kind, entry: bars[k].c, idx: k };
+}
+function activeTrade(px){
+  if (SIDE !== 0) return { side: SIDE, entry: px, t: null, manual: true };
+  const a = latestArrow();
+  if (!a) return { side: 1, entry: px, t: null, manual: true, none: true };
+  return { side: a.dir, entry: a.entry, t: a.t, idx: a.idx, kind: a.kind };
+}
+function tradeStatus(tr, L){
+  if (tr.t == null) return { txt: "Enter now at the live price", cls: "" };
+  const after = bars.slice(tr.idx + 1).concat(live ? [live] : []);
+  for (const b of after) {
+    const hitSL = tr.side > 0 ? b.l <= L.slP : b.h >= L.slP;
+    const hitTP = tr.side > 0 ? b.h >= L.tpP : b.l <= L.tpP;
+    const when = new Date(b.t).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+    if (hitSL) return { txt: `Stop loss hit at ${when}`, cls: "bad" };
+    if (hitTP) return { txt: `Take profit hit at ${when}`, cls: "good" };
+  }
+  const mins = Math.round((Date.now() - tr.t) / 60000);
+  return { txt: `Still open · ${mins} min since the arrow`, cls: "" };
+}
 function renderTpsl(px){
   if (!model.tpsl) return;
-  const L = tpslLevels(px, SIDE); if (!L) return;
+  const tr = activeTrade(px);
+  const L = tpslLevels(tr.entry, tr.side); if (!L) return;
+  const when = tr.t ? new Date(tr.t).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "";
+  $("tpFrom").textContent = tr.t
+    ? `Based on the latest ${tr.side > 0 ? "BUY ▲" : "SELL ▼"} arrow at ${when} (${tr.kind === "lean" ? "momentum and flow lean" : "stretched from 1-hour average"}).`
+    : tr.none ? "No arrow yet on this coin, so levels are shown for a long entry at the live price." : `Levels for a ${tr.side > 0 ? "long (buy)" : "short (sell)"} entry at the live price.`;
+  $("tpFrom").style.color = tr.side > 0 ? "var(--up)" : "var(--down)";
+  $("entryLbl").textContent = tr.side > 0 ? "Buy entry" : "Sell entry";
+  $("entryPrice").textContent = fp(tr.entry);
+  const st = tradeStatus(tr, L), es = $("entryStatus");
+  es.textContent = st.txt; es.style.color = st.cls === "good" ? "var(--up)" : st.cls === "bad" ? "var(--down)" : "var(--muted)";
+  // buy: take profit first then stop loss; sell: stop loss first then take profit (top to bottom on the chart)
+  $("tpBox").style.order = tr.side > 0 ? "1" : "2"; $("slBox").style.order = tr.side > 0 ? "2" : "1";
+  document.querySelector(".tpbox.entry").style.order = "0";
+  px = tr.entry;
+  const SIDE_ = tr.side;
   $("tpPrice").textContent = fp(L.tpP); $("slPrice").textContent = fp(L.slP);
-  $("tpDist").textContent = `${SIDE > 0 ? "+" : "−"}${fp(Math.abs(L.tpP - px))} (${pct(L.tp * L.u, 3)})`;
-  $("slDist").textContent = `${SIDE > 0 ? "−" : "+"}${fp(Math.abs(px - L.slP))} (${pct(L.sl * L.u, 3)})`;
+  $("tpDist").textContent = `${SIDE_ > 0 ? "+" : "−"}${fp(Math.abs(L.tpP - px))} (${pct(L.tp * L.u, 3)}) from entry`;
+  $("slDist").textContent = `${SIDE_ > 0 ? "−" : "+"}${fp(Math.abs(px - L.slP))} (${pct(L.sl * L.u, 3)}) from entry`;
   $("tpRR").textContent = `1 : ${(L.tp / L.sl).toFixed(2)}`;
   $("tpWin").textContent = `${pct(L.g.win / L.g.n, 1)} of ${L.g.n} test trades`;
   const be = (L.sl * L.u + FEE) / ((L.tp + L.sl) * L.u);
@@ -844,7 +890,9 @@ function drawChart(px){
   const proj = []; { let o = px; for (let k = 1; k <= fut; k++) { const c = o * Math.exp(driftPer); proj.push({ o, c, h: Math.max(o, c) * Math.exp(wick), l: Math.min(o, c) * Math.exp(-wick) }); o = c; } }
   let lo = Math.min(...show.map(b => b.l), ...proj.map(p => p.l), px * Math.exp(-cone[fut].a95));
   let hi = Math.max(...show.map(b => b.h), ...proj.map(p => p.h), px * Math.exp(cone[fut].a95));
-  if (model.tpsl) { const sd = model.signal && model.signal.live === "SELL" ? -1 : model.signal && model.signal.live === "BUY" ? 1 : SIDE; const Lq = tpslLevels(px, sd); if (Lq) { lo = Math.min(lo, Lq.tpP, Lq.slP); hi = Math.max(hi, Lq.tpP, Lq.slP); } }
+  const TR = model.tpsl ? activeTrade(px) : null;
+  const LQ = TR ? tpslLevels(TR.entry, TR.side) : null;
+  if (LQ) { lo = Math.min(lo, LQ.tpP, LQ.slP); hi = Math.max(hi, LQ.tpP, LQ.slP); }
   const pad = (hi - lo) * 0.06; lo -= pad; hi += pad;
   const L = 8, R = 84, T = 26, Bm = 26, cw = W - L - R, ch = Hh - T - Bm;
   // the forecast always gets at least 20% of the width, so projected candles stay readable when zoomed out
@@ -913,20 +961,25 @@ function drawChart(px){
     g.fillText(lab, Math.max(L, x0 - tw / 2), Math.max(T + 4, y(b.h) - 10));
   }
   // take-profit / stop-loss lines for the chosen side
-  if (model.tpsl) {
-    const sideNow = model.signal && model.signal.live === "SELL" ? -1 : model.signal && model.signal.live === "BUY" ? 1 : SIDE;
-    const Lv = tpslLevels(px, sideNow);
-    if (Lv) {
-      g.font = `600 11px ${cssv("--f-body")}`; g.textBaseline = "middle";
-      for (const [val, col, txt] of [[Lv.tpP, up, "TP " + fp(Lv.tpP)], [Lv.slP, down, "SL " + fp(Lv.slP)]]) {
-        if (val < lo || val > hi) continue;
-        const yy = y(val);
-        g.strokeStyle = col; g.lineWidth = 1.5; g.setLineDash([6, 4]); g.beginPath(); g.moveTo(x0 - sw * 6, yy); g.lineTo(W - R, yy); g.stroke(); g.setLineDash([]);
-        const tw = g.measureText(txt).width + 10;
-        g.fillStyle = col; g.fillRect(x0 - sw * 6 - tw, yy - 9, tw, 18); g.fillStyle = "#fff"; g.fillText(txt, x0 - sw * 6 - tw + 5, yy);
-      }
-      g.lineWidth = 1;
+  if (LQ) {
+    // start the lines at the arrow's candle when it is on screen
+    let xs = x0 - sw * 6;
+    if (TR.t != null) {
+      const k = show.findIndex(b => b.t >= TR.t);
+      xs = k >= 0 ? x(k) : L;
     }
+    g.font = `600 11px ${cssv("--f-body")}`; g.textBaseline = "middle";
+    const lines = [[LQ.tpP, up, "TP " + fp(LQ.tpP)], [TR.entry, accent, (TR.side > 0 ? "BUY " : "SELL ") + fp(TR.entry)], [LQ.slP, down, "SL " + fp(LQ.slP)]];
+    for (const [val, col, txt] of lines) {
+      const yy = y(val);
+      g.strokeStyle = col; g.lineWidth = 1.5; g.setLineDash(col === accent ? [2, 3] : [6, 4]); g.beginPath(); g.moveTo(xs, yy); g.lineTo(W - R, yy); g.stroke(); g.setLineDash([]);
+      const tw = g.measureText(txt).width + 10, lx = Math.max(L, xs - tw - 4);
+      g.fillStyle = col; g.fillRect(lx, yy - 9, tw, 18); g.fillStyle = "#fff"; g.fillText(txt, lx + 5, yy);
+    }
+    // shade the trade zone
+    g.globalAlpha = 0.07; g.fillStyle = up; g.fillRect(xs, Math.min(y(LQ.tpP), y(TR.entry)), W - R - xs, Math.abs(y(LQ.tpP) - y(TR.entry)));
+    g.fillStyle = down; g.fillRect(xs, Math.min(y(LQ.slP), y(TR.entry)), W - R - xs, Math.abs(y(LQ.slP) - y(TR.entry))); g.globalAlpha = 1;
+    g.lineWidth = 1;
   }
   // price line + tag
   g.font = `12px ${cssv("--f-num")}`;
