@@ -215,14 +215,23 @@ details p,details li{max-width:72ch;color:var(--muted)}
   <section class="card">
     <div class="charthead">
       <h2 id="chartTitle">Live candles and projected candles</h2>
+      <div class="controls">
+      <span class="small muted">Forecast</span>
       <div class="seg" role="group" aria-label="Forecast length">
+        <button type="button" data-hz="1" aria-pressed="false">1 min</button>
         <button type="button" data-hz="5" aria-pressed="true">5 min</button>
         <button type="button" data-hz="15" aria-pressed="false">15 min</button>
         <button type="button" data-hz="60" aria-pressed="false">1 hour</button>
       </div>
+      <span class="small muted">Candles</span>
+      <div class="seg" role="group" aria-label="Candle size">
+        <button type="button" data-cs="1" aria-pressed="true">1 min</button>
+        <button type="button" data-cs="5" aria-pressed="false">5 min</button>
+      </div>
+      </div>
     </div>
     <div class="canvasbox"><canvas id="chart" aria-label="Candlestick chart with projected candles and a forecast cone"></canvas></div>
-    <span class="small muted">Outlined candles to the right of the live candle are projections. Green or red means the model leans that way, grey means a toss-up. Wicks show the likely move per candle. Dark band: likely range (2 in 3). Light band: wide range (19 in 20). The 1 hour view uses 5-minute candles. Times in your local time.</span>
+    <span class="small muted">Outlined candles to the right of the live candle are projections. Green or red means the model leans that way, grey means a toss-up. Wicks show the likely move per candle. Dark band: likely range (2 in 3). Light band: wide range (19 in 20). Switch Candles to 5 min for a cleaner 15-minute or 1-hour view. Times in your local time.</span>
   </section>
 
   <section class="grid2b">
@@ -658,13 +667,19 @@ function renderContext(px){
 
 /* ---------- chart ---------- */
 function cssv(n){ return getComputedStyle(document.documentElement).getPropertyValue(n).trim(); }
-let HZ = 5;
-try { const z = +localStorage.getItem("radar.hz"); if ([5, 15, 60].includes(z)) HZ = z; } catch (e) {}
-function syncSeg(){ document.querySelectorAll(".seg button").forEach(b => b.setAttribute("aria-pressed", String(+b.dataset.hz === HZ))); }
+let HZ = 5, CS = 1;
+try { const z = +localStorage.getItem("radar.hz"); if ([1, 5, 15, 60].includes(z)) HZ = z; const c = +localStorage.getItem("radar.cs"); if ([1, 5].includes(c)) CS = c; } catch (e) {}
+function syncSeg(){
+  document.querySelectorAll(".seg button[data-hz]").forEach(b => b.setAttribute("aria-pressed", String(+b.dataset.hz === HZ)));
+  document.querySelectorAll(".seg button[data-cs]").forEach(b => b.setAttribute("aria-pressed", String(+b.dataset.cs === CS)));
+}
 syncSeg();
-document.querySelectorAll(".seg button").forEach(b => b.addEventListener("click", () => {
-  HZ = +b.dataset.hz; syncSeg(); try { localStorage.setItem("radar.hz", String(HZ)); } catch (e) {}
-  if (model) drawChart(live ? live.c : bars[bars.length - 1].c);
+const redraw = () => { if (model) drawChart(live ? live.c : bars[bars.length - 1].c); };
+document.querySelectorAll(".seg button[data-hz]").forEach(b => b.addEventListener("click", () => {
+  HZ = +b.dataset.hz; if (HZ <= 5) CS = 1; syncSeg(); try { localStorage.setItem("radar.hz", String(HZ)); localStorage.setItem("radar.cs", String(CS)); } catch (e) {} redraw();
+}));
+document.querySelectorAll(".seg button[data-cs]").forEach(b => b.addEventListener("click", () => {
+  CS = +b.dataset.cs; if (CS === 5 && HZ < 15) HZ = 15; syncSeg(); try { localStorage.setItem("radar.hz", String(HZ)); localStorage.setItem("radar.cs", String(CS)); } catch (e) {} redraw();
 }));
 function aggregate(src, step){
   const out = [];
@@ -681,9 +696,9 @@ function drawChart(px){
   cv.width = W * dpr; cv.height = Hh * dpr;
   const g = cv.getContext("2d"); g.setTransform(dpr, 0, 0, dpr, 0, 0); g.clearRect(0, 0, W, Hh);
   if (!model || !bars.length) return;
-  const step = HZ === 60 ? 5 : 1;                 // minutes per candle
+  const step = CS === 5 && HZ >= 15 ? 5 : 1;      // minutes per candle
   const fut = HZ / step;                           // projected candles
-  const histN = HZ === 60 ? 36 : HZ === 15 ? 45 : 40;
+  const histN = step === 5 ? (HZ === 60 ? 36 : 24) : HZ === 60 ? 60 : HZ === 15 ? 45 : HZ === 1 ? 30 : 40;
   const src = bars.slice(-(histN * step + step)).concat(live ? [live] : []);
   let show = step === 1 ? src.slice(-(histN + (live ? 1 : 0))) : aggregate(src, step).slice(-histN - 1);
   if (!show.length) return;
@@ -708,11 +723,11 @@ function drawChart(px){
   for (let k = 0; k <= 5; k++) { const v = lo + (hi - lo) * k / 5, yy = Math.round(y(v)) + .5; g.beginPath(); g.moveTo(L, yy); g.lineTo(W - R, yy); g.stroke(); g.fillText(fp(v), W - R + 6, yy); }
   g.textBaseline = "top";
   const every = Math.max(1, Math.round(show.length / 4));
-  for (let i = 0; i < show.length; i += every) { const d = new Date(show[i].t); g.fillText(d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }), x(i) - 16, Hh - Bm + 7); }
+  for (let i = 0; i < show.length; i += every) { const d = new Date(show[i].t); g.fillText(d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }), Math.max(L, x(i) - 16), Hh - Bm + 7); }
   const x0 = x(show.length - 1);
   // divider between now and the future
   g.strokeStyle = line; g.setLineDash([2, 4]); g.beginPath(); g.moveTo(x0 + sw / 2, T - 16); g.lineTo(x0 + sw / 2, Hh - Bm); g.stroke(); g.setLineDash([]);
-  g.fillStyle = muted; g.textBaseline = "top"; g.fillText("Forecast →", x0 + sw / 2 + 6, T - 18);
+  g.fillStyle = muted; g.textBaseline = "top"; g.fillText("Forecast →", Math.min(x0 + sw / 2 + 6, W - R - 80), T - 18);
   const band = (key, col) => { g.beginPath(); for (let k = 0; k <= fut; k++) g.lineTo(x0 + k * sw, y(px * Math.exp(cone[k][key]))); for (let k = fut; k >= 0; k--) g.lineTo(x0 + k * sw, y(px * Math.exp(-cone[k][key]))); g.closePath(); g.fillStyle = col; g.fill(); };
   band("a95", cssv("--band95")); band("a68", cssv("--band68"));
   const bw = Math.max(2, sw * 0.7);
@@ -771,7 +786,8 @@ function drawChart(px){
   const xe = x0 + fut * sw;
   g.fillText(fp(px * Math.exp(cone[fut].a68)), Math.min(xe - 30, W - R - 70), y(px * Math.exp(cone[fut].a68)) - 10);
   g.fillText(fp(px * Math.exp(-cone[fut].a68)), Math.min(xe - 30, W - R - 70), y(px * Math.exp(-cone[fut].a68)) + 10);
-  $("chartTitle").textContent = HZ === 60 ? "Last 3 hours (5-min candles) and the next 1 hour projected" : `Last ${histN} minutes and the next ${HZ} minutes projected`;
+  const span = histN * step, hzTxt = HZ === 60 ? "1 hour" : HZ === 1 ? "1 minute" : HZ + " minutes";
+  $("chartTitle").textContent = `Last ${span >= 60 ? (span / 60) + (span === 60 ? " hour" : " hours") : span + " minutes"} (${step}-min candles) and the next ${hzTxt} projected`;
 }
 window.addEventListener("resize", () => { if (model) drawChart(live ? live.c : bars[bars.length - 1].c); });
 try { matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => model && renderAll()); } catch (e) {}
