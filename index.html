@@ -1,0 +1,687 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Five-Minute Move Radar</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600&family=Sora:wght@500;600;700&display=swap">
+<style>
+/* Layout: a trading-desk side panel. Summary strip (regime, 1m, 5m) on top, lean and chart in the middle, track record and market context below. */
+:root{
+  --bg:#eef1f5; --panel:#ffffff; --line:#d6dce5; --ink:#141b26; --muted:#5d6878;
+  --accent:#2f5bd3; --up:#0f8a6c; --down:#c8443a; --warn:#b7791f; --calm:#3d7fb8;
+  --band68:rgba(47,91,211,.20); --band95:rgba(47,91,211,.09);
+  --f-display:"Sora","Segoe UI",system-ui,sans-serif;
+  --f-body:"IBM Plex Sans","Segoe UI",system-ui,sans-serif;
+  --f-num:"IBM Plex Mono",ui-monospace,Menlo,Consolas,monospace;
+}
+@media (prefers-color-scheme: dark){:root:not([data-theme="light"]){
+  --bg:#0e131b; --panel:#161d28; --line:#273142; --ink:#e6ebf2; --muted:#8e9aab;
+  --accent:#7d9cff; --up:#3cc49c; --down:#ff7a6e; --warn:#e0a948; --calm:#6fb1e8;
+  --band68:rgba(125,156,255,.24); --band95:rgba(125,156,255,.10); color-scheme:dark}}
+:root[data-theme="dark"]{
+  --bg:#0e131b; --panel:#161d28; --line:#273142; --ink:#e6ebf2; --muted:#8e9aab;
+  --accent:#7d9cff; --up:#3cc49c; --down:#ff7a6e; --warn:#e0a948; --calm:#6fb1e8;
+  --band68:rgba(125,156,255,.24); --band95:rgba(125,156,255,.10); color-scheme:dark}
+*{box-sizing:border-box}
+body{background:var(--bg);color:var(--ink);font-family:var(--f-body);font-size:14px;line-height:1.45;
+  padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px));padding-block:18px 40px}
+.wrap{max-width:1180px;margin:0 auto;display:flex;flex-direction:column;gap:14px}
+h1,h2,h3{font-family:var(--f-display);margin:0;text-wrap:balance}
+h1{font-size:1.35rem;font-weight:700;letter-spacing:-.01em}
+h2{font-size:.78rem;font-weight:600;text-transform:uppercase;letter-spacing:.08em;color:var(--muted)}
+.num{font-family:var(--f-num);font-variant-numeric:tabular-nums}
+.muted{color:var(--muted)}
+.small{font-size:.82rem}
+header.top{display:flex;flex-wrap:wrap;align-items:center;gap:12px 18px;justify-content:space-between}
+.brand{display:flex;flex-direction:column;gap:2px}
+.controls{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+select,input,button{font:inherit;color:var(--ink)}
+select,input[type=text]{background:var(--panel);border:1px solid var(--line);border-radius:6px;padding:7px 10px}
+input[type=text]{width:9.5em;text-transform:uppercase}
+button{background:var(--accent);color:#fff;border:0;border-radius:6px;padding:8px 14px;font-weight:600;cursor:pointer}
+button.ghost{background:transparent;color:var(--ink);border:1px solid var(--line)}
+button:focus-visible,select:focus-visible,input:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+button:disabled{opacity:.5;cursor:default}
+.status{display:flex;align-items:center;gap:8px;font-size:.85rem;color:var(--muted)}
+.dot{width:9px;height:9px;border-radius:50%;background:var(--muted);flex:none}
+.dot.live{background:var(--up);box-shadow:0 0 0 3px color-mix(in srgb,var(--up) 25%,transparent)}
+.dot.err{background:var(--down)}
+.pricebar{display:flex;flex-wrap:wrap;align-items:baseline;gap:6px 16px;padding:10px 0;border-block:1px solid var(--line)}
+.pricebar .px{font-size:1.9rem;font-weight:600}
+.grid3{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px}
+.grid2{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.6fr);gap:14px}
+.grid2b{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}
+@media (max-width:900px){.grid3,.grid2,.grid2b{grid-template-columns:minmax(0,1fr)}}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:14px 16px;display:flex;flex-direction:column;gap:10px;min-width:0}
+.big{font-size:1.55rem;font-weight:600;font-family:var(--f-num);font-variant-numeric:tabular-nums}
+.pill{display:inline-flex;align-items:center;gap:6px;padding:4px 10px;border-radius:999px;font-weight:600;font-size:.92rem;width:fit-content;border:1px solid currentColor}
+.pill.calm{color:var(--calm)} .pill.normal{color:var(--muted)} .pill.volatile{color:var(--warn)}
+.pill.up{color:var(--up)} .pill.down{color:var(--down)} .pill.flat{color:var(--muted)}
+.meter{height:8px;border-radius:4px;background:var(--line);position:relative;overflow:hidden}
+.meter>i{position:absolute;top:0;bottom:0;left:0;background:var(--accent);border-radius:4px}
+.scale{display:flex;justify-content:space-between;font-size:.72rem;color:var(--muted)}
+.rangebox{display:grid;grid-template-columns:auto 1fr;gap:3px 12px;font-family:var(--f-num);font-variant-numeric:tabular-nums}
+.rangebox .k{color:var(--muted);font-family:var(--f-body);font-size:.82rem}
+.lean{display:flex;align-items:center;gap:14px;flex-wrap:wrap}
+.gauge{flex:1 1 200px;min-width:0}
+.gauge .track{height:12px;border-radius:6px;position:relative;background:linear-gradient(90deg,color-mix(in srgb,var(--down) 55%,transparent),var(--line) 40%,var(--line) 60%,color-mix(in srgb,var(--up) 55%,transparent))}
+.gauge .needle{position:absolute;top:-4px;width:4px;height:20px;border-radius:2px;background:var(--ink);transform:translateX(-50%);transition:left .4s}
+.gauge .zone{position:absolute;top:0;bottom:0;border-left:1px dashed var(--muted);border-right:1px dashed var(--muted)}
+.canvasbox{position:relative;width:100%;height:300px}
+canvas{width:100%;height:100%;display:block}
+table{border-collapse:collapse;width:100%;font-size:.88rem}
+th,td{text-align:left;padding:7px 8px;border-bottom:1px solid var(--line);vertical-align:top}
+th{font-weight:600;color:var(--muted);font-size:.76rem;text-transform:uppercase;letter-spacing:.06em}
+td.n{font-family:var(--f-num);font-variant-numeric:tabular-nums;white-space:nowrap}
+.tablewrap{overflow-x:auto}
+.verdict{font-weight:600}
+.verdict.good{color:var(--up)} .verdict.bad{color:var(--down)} .verdict.meh{color:var(--warn)}
+.notice{border:1px solid var(--line);border-left:4px solid var(--accent);background:var(--panel);border-radius:6px;padding:12px 14px;display:flex;flex-direction:column;gap:8px}
+.notice.err{border-left-color:var(--down)}
+.kv{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:6px 12px;align-items:baseline}
+.kv .v{font-family:var(--f-num);font-variant-numeric:tabular-nums;text-align:right}
+details{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:12px 16px}
+summary{cursor:pointer;font-weight:600;font-family:var(--f-display)}
+details p,details li{max-width:72ch;color:var(--muted)}
+.empty{color:var(--muted);font-style:italic}
+.candlecalls{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:8px}
+.call{border:1px solid var(--line);border-radius:6px;padding:8px 10px;display:flex;flex-direction:column;gap:2px;min-width:0}
+.call .t{font-size:.72rem;text-transform:uppercase;letter-spacing:.06em;color:var(--muted)}
+.call .d{font-weight:600}
+.call .d.up{color:var(--up)} .call .d.down{color:var(--down)} .call .d.flat{color:var(--muted)}
+.call .s{font-size:.78rem;color:var(--muted);font-family:var(--f-num);font-variant-numeric:tabular-nums}
+@media (prefers-reduced-motion:reduce){.gauge .needle{transition:none}}
+</style>
+</head><body>
+
+
+<div class="wrap">
+  <header class="top">
+    <div class="brand">
+      <h1>Five-Minute Move Radar</h1>
+      <span class="muted small">How far the coin is likely to move in the next 1 and 5 minutes, and whether there is any lean worth noticing.</span>
+    </div>
+    <div class="controls">
+      <label class="small muted" for="coin">Coin</label>
+      <select id="coin">
+        <option>BTCUSDT</option><option>ETHUSDT</option><option>SOLUSDT</option><option>BNBUSDT</option>
+        <option>XRPUSDT</option><option>DOGEUSDT</option><option>ADAUSDT</option><option>AVAXUSDT</option>
+        <option>LINKUSDT</option><option>SUIUSDT</option><option>TONUSDT</option><option>PEPEUSDT</option>
+      </select>
+      <input type="text" id="custom" placeholder="Other pair" aria-label="Other Binance pair, for example ARBUSDT">
+      <button id="start">Start live feed</button>
+    </div>
+  </header>
+
+  <div class="status" aria-live="polite"><span class="dot" id="dot"></span><span id="statusText">Starting… The first load pulls about two days of 1-minute candles and takes 10 to 20 seconds.</span></div>
+
+  <div class="notice" id="notice" hidden></div>
+
+  <section class="pricebar">
+    <span class="muted small" id="pairLabel">BTCUSDT</span>
+    <span class="px num" id="price">—</span>
+    <span class="num small" id="chg">—</span>
+    <span class="muted small" id="srcLabel">Source: waiting</span>
+  </section>
+
+  <section class="grid3">
+    <div class="card">
+      <h2>Market mood right now</h2>
+      <span class="pill normal" id="regimePill">Waiting for data</span>
+      <div>
+        <div class="meter"><i id="regimeBar" style="width:0%"></i></div>
+        <div class="scale"><span>Calmest</span><span>Typical</span><span>Wildest</span></div>
+      </div>
+      <span class="small muted" id="regimeText">Compares the last 30 minutes of movement against the last two days.</span>
+    </div>
+    <div class="card">
+      <h2>Next 1 minute</h2>
+      <div class="big" id="r1big">—</div>
+      <div class="rangebox small" id="r1box"><span class="k">Likely (2 in 3)</span><span>—</span><span class="k">Wide (19 in 20)</span><span>—</span></div>
+      <span class="small muted" id="r1note">Typical size of one candle's move.</span>
+    </div>
+    <div class="card">
+      <h2>Next 5 minutes</h2>
+      <div class="big" id="r5big">—</div>
+      <div class="rangebox small" id="r5box"><span class="k">Likely (2 in 3)</span><span>—</span><span class="k">Wide (19 in 20)</span><span>—</span></div>
+      <span class="small muted" id="r5note">Use the wide band to sanity-check stop distance.</span>
+    </div>
+  </section>
+
+  <section class="grid2">
+    <div class="card">
+      <h2>Direction lean, next 5 minutes</h2>
+      <div class="lean">
+        <span class="pill flat" id="leanPill">No reading yet</span>
+      </div>
+      <div class="gauge">
+        <div class="track"><div class="zone" id="leanZone" style="left:40%;right:40%"></div><div class="needle" id="needle" style="left:50%"></div></div>
+        <div class="scale"><span>Down</span><span>No clear lean</span><span>Up</span></div>
+      </div>
+      <div class="kv small">
+        <span class="muted">Next 1 minute lean</span><span class="v" id="lean1">—</span>
+        <span class="muted">Strong leans were right, last ~15 hours</span><span class="v" id="leanHit">—</span>
+        <span class="muted">Does it beat a coin flip?</span><span class="v" id="leanVerdict">—</span>
+      </div>
+      <p class="small muted" style="margin:0">Built from the last few candles' momentum, who is hitting buy versus sell (taker flow), and distance from the 1-hour average price. Short-term direction is close to a coin flip, so treat this as a tiebreaker for a setup you already like, never as the reason to enter.</p>
+    </div>
+    <div class="card">
+      <h2>Live candle and the next 5 projected candles</h2>
+      <div class="candlecalls" id="calls"><span class="empty small">Candle calls appear once data has loaded.</span></div>
+      <div class="canvasbox"><canvas id="chart" aria-label="Candlestick chart of the last 90 one-minute candles with a forecast cone for the next five minutes"></canvas></div>
+      <span class="small muted">The outlined candles to the right of the live candle are projections: the body shows the lean, the wicks show the likely 1-minute range. Grey outlines mean a toss-up. Dark band: likely range (2 in 3). Light band: wide range (19 in 20). Times in your local time.</span>
+    </div>
+  </section>
+
+  <section class="grid2b">
+    <div class="card">
+      <h2>Track record on this coin</h2>
+      <p class="small muted" style="margin:0" id="btIntro">The model is tuned on the older 70% of the loaded candles and graded only on the newest 30% it never saw. It re-grades itself every minute.</p>
+      <div class="tablewrap"><table>
+        <thead><tr><th>Check</th><th>Target</th><th>Actual</th><th>Verdict</th></tr></thead>
+        <tbody id="btBody"><tr><td colspan="4" class="empty">Appears once data has loaded.</td></tr></tbody>
+      </table></div>
+    </div>
+    <div class="card">
+      <h2>Market context</h2>
+      <div class="kv small" id="ctx">
+        <span class="muted">Options market expects (DVOL, BTC and ETH only)</span><span class="v" id="cDvol">—</span>
+        <span class="muted">Moving now vs options expectation</span><span class="v" id="cRatio">—</span>
+        <span class="muted">Futures funding rate (per 8 hours)</span><span class="v" id="cFund">—</span>
+        <span class="muted">Futures price vs spot</span><span class="v" id="cBasis">—</span>
+        <span class="muted">Open interest, change over 1 hour</span><span class="v" id="cOI">—</span>
+        <span class="muted">Buyers vs sellers, last 15 minutes</span><span class="v" id="cFlow">—</span>
+      </div>
+      <p class="small muted" style="margin:0" id="ctxNote">Context only. These do not feed the numbers above, but they tell you who is crowded on one side.</p>
+    </div>
+  </section>
+
+  <details>
+    <summary>How to read this, and what it can't do</summary>
+    <ul>
+      <li><b>Move ranges</b> are the most reliable part. They blend three volatility measures from Binance 1-minute candles and are tuned so that about 2 in 3 next moves land inside the likely band. The track record table shows whether that held on recent data.</li>
+      <li><b>Market mood</b> ranks the last 30 minutes of movement against the last two days. Calm periods tend to stay calm for a while and then break out. Volatile periods mean wider stops or smaller size.</li>
+      <li><b>Direction lean</b> is a small regression model refitted every minute. Its hit rate is shown honestly. If the verdict says it doesn't beat a coin flip, ignore the lean for that coin today.</li>
+      <li><b>Data</b> comes from Binance public market data (Bybit as a backup), Binance futures for funding and open interest, and Deribit for the DVOL options index. No keys are needed. CryptoQuant was left out: its flow data updates hourly, which is too slow for 1 to 5 minute trading, and Binance futures data covers funding here for free.</li>
+      <li><b>How it fetches</b>: your browser reads Binance, Binance futures and Deribit public data directly. No account, key or paid plan is needed.</li>
+      <li>This is decision support, not financial advice. No model predicts 1 to 5 minute direction reliably.</li>
+    </ul>
+  </details>
+</div>
+
+<script>
+(() => {
+"use strict";
+const $ = id => document.getElementById(id);
+const SERVER = "host:claude_browser";
+const HIST_PAGES = 3;          // 3 x 1000 one-minute candles, about 50 hours
+const POLL_MS = 15000;
+const CTX_MS = 5 * 60000;
+let mcp = null, tabId = null, running = false, busy = false;
+let symbol = "BTCUSDT", source = "binance";
+let bars = [], live = null, model = null, ctx = {}, pollTimer = null, ctxTimer = null, lastCtx = 0, failCount = 0;
+
+try { const s = localStorage.getItem("radar.coin"); if (s) symbol = s; } catch (e) {}
+(function initSelect(){
+  const sel = $("coin");
+  if (![...sel.options].some(o => o.value === symbol)) { const o = document.createElement("option"); o.textContent = symbol; sel.appendChild(o); }
+  sel.value = symbol; $("pairLabel").textContent = symbol;
+})();
+
+/* ---------- status ---------- */
+function setStatus(text, state){ $("statusText").textContent = text; const d = $("dot"); d.className = "dot" + (state ? " " + state : ""); }
+function showNotice(html, err){ const n = $("notice"); n.innerHTML = html; n.className = "notice" + (err ? " err" : ""); n.hidden = false; }
+function hideNotice(){ $("notice").hidden = true; }
+
+/* ---------- data access through the Claude app's browser ---------- */
+async function getJSON(url){
+  let lastErr;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const r = await fetch(url, { cache: "no-store" });
+      if (!r.ok) throw { code: "http_" + r.status, message: "The data site answered " + r.status + "." };
+      return await r.json();
+    } catch (e) { lastErr = e.code ? e : { code: "network", message: "Couldn't reach the data site. Check your internet connection." }; }
+  }
+  throw lastErr;
+}
+
+/* ---------- sources ---------- */
+const BIN = "https://data-api.binance.vision/api/v3/klines";
+function mapBinance(k){ return { t:+k[0], o:+k[1], h:+k[2], l:+k[3], c:+k[4], v:+k[5], tb:+k[9], ct:+k[6] }; }
+async function fetchKlines(limit, endTime){
+  if (source === "binance") {
+    let u = `${BIN}?symbol=${symbol}&interval=1m&limit=${limit}`; if (endTime) u += `&endTime=${endTime}`;
+    const j = await getJSON(u);
+    if (!Array.isArray(j)) throw { code: "src", message: (j && j.msg) || "Binance did not return candles." };
+    return j.map(mapBinance);
+  } else {
+    let u = `https://api.bybit.com/v5/market/kline?category=spot&symbol=${symbol}&interval=1&limit=${limit}`; if (endTime) u += `&end=${endTime}`;
+    const j = await getJSON(u);
+    const list = j && j.result && j.result.list;
+    if (!Array.isArray(list)) throw { code: "src", message: (j && j.retMsg) || "Bybit did not return candles." };
+    return list.map(k => ({ t:+k[0], o:+k[1], h:+k[2], l:+k[3], c:+k[4], v:+k[5], tb:NaN, ct:+k[0] + 59999 })).reverse();
+  }
+}
+async function loadHistory(){
+  let all = [];
+  let page = await fetchKlines(1000);
+  all = page;
+  for (let i = 1; i < HIST_PAGES && page.length; i++) {
+    setStatus(`Loading history ${i + 1} of ${HIST_PAGES}…`);
+    page = await fetchKlines(1000, all[0].t - 1);
+    all = page.concat(all);
+  }
+  return all;
+}
+
+/* ---------- math ---------- */
+const LN2x4 = 4 * Math.log(2);
+function quantile(arr, q){ if (!arr.length) return NaN; const a = Float64Array.from(arr).sort(); const pos = (a.length - 1) * q; const lo = Math.floor(pos), hi = Math.ceil(pos); return a[lo] + (a[hi] - a[lo]) * (pos - lo); }
+function solve(A, b){ // Gaussian elimination, small system
+  const n = b.length, M = A.map((r, i) => r.concat([b[i]]));
+  for (let c = 0; c < n; c++) {
+    let p = c; for (let r = c + 1; r < n; r++) if (Math.abs(M[r][c]) > Math.abs(M[p][c])) p = r;
+    [M[c], M[p]] = [M[p], M[c]];
+    const d = M[c][c] || 1e-12;
+    for (let r = 0; r < n; r++) if (r !== c) { const f = M[r][c] / d; for (let k = c; k <= n; k++) M[r][k] -= f * M[c][k]; }
+  }
+  return M.map((r, i) => r[n] / (r[i] || 1e-12));
+}
+function ridge(X, y, lam){
+  const p = X[0].length, A = Array.from({ length: p }, () => new Array(p).fill(0)), b = new Array(p).fill(0);
+  for (let i = 0; i < X.length; i++) { const x = X[i]; for (let a = 0; a < p; a++) { b[a] += x[a] * y[i]; for (let c = a; c < p; c++) A[a][c] += x[a] * x[c]; } }
+  for (let a = 0; a < p; a++) { for (let c = 0; c < a; c++) A[a][c] = A[c][a]; if (a > 0) A[a][a] += lam; }
+  return solve(A, b);
+}
+const dot = (w, x) => w.reduce((s, wi, i) => s + wi * x[i], 0);
+
+function analyze(B){
+  const n = B.length;
+  if (n < 600) return null;
+  const c = B.map(b => b.c), lc = c.map(Math.log);
+  const r = new Float64Array(n); for (let i = 1; i < n; i++) r[i] = lc[i] - lc[i - 1];
+  const r2 = Float64Array.from(r, x => x * x);
+  const pk = B.map(b => (b.h > 0 && b.l > 0) ? Math.pow(Math.log(b.h / b.l), 2) / LN2x4 : 0);
+  const cum = (arr) => { const o = new Float64Array(arr.length + 1); for (let i = 0; i < arr.length; i++) o[i + 1] = o[i] + arr[i]; return o; };
+  const cr2 = cum(r2), cpk = cum(pk);
+  const mean = (cs, i, w) => (cs[i + 1] - cs[Math.max(0, i - w + 1)]) / Math.min(w, i + 1);
+  // flow: taker buy share mapped to -1..1
+  const hasFlow = B.every(b => isFinite(b.tb));
+  const fl = B.map(b => (hasFlow && b.v > 0) ? 2 * b.tb / b.v - 1 : 0);
+  const cfl = cum(fl), cv = cum(B.map(b => b.v)), cpv = cum(B.map(b => b.v * (b.h + b.l + b.c) / 3));
+  // per-minute variance forecast at each bar
+  const V = new Float64Array(n); let e = 0;
+  { let s = 0; for (let i = 1; i <= 60; i++) s += r2[i]; e = s / 60; }
+  const rv30 = new Float64Array(n);
+  for (let i = 1; i < n; i++) {
+    e = 0.96 * e + 0.04 * r2[i];
+    const v = 0.4 * e + 0.35 * mean(cpk, i, 15) + 0.25 * mean(cr2, i, 240);
+    V[i] = Math.max(v, 1e-14);
+    rv30[i] = Math.sqrt(mean(cr2, i, 30));
+  }
+  const START = 300, nTrain = Math.floor(n * 0.7);
+  const res = { n, hasFlow, horizons: {} };
+  const feat = (i) => {
+    const s = Math.sqrt(V[i]);
+    const vw = (cv[i + 1] - cv[Math.max(0, i - 59)]) > 0 ? (cpv[i + 1] - cpv[Math.max(0, i - 59)]) / (cv[i + 1] - cv[Math.max(0, i - 59)]) : c[i];
+    const cl = (x) => Math.max(-5, Math.min(5, x));
+    return [1,
+      cl(r[i] / s),
+      cl((lc[i] - lc[i - 5]) / (s * Math.sqrt(5))),
+      cl((lc[i] - lc[i - 15]) / (s * Math.sqrt(15))),
+      fl[i],
+      (cfl[i + 1] - cfl[i - 4]) / 5,
+      cl((lc[i] - Math.log(vw)) / (s * Math.sqrt(30)))];
+  };
+  for (const h of [1, 5]) {
+    // range calibration: empirical quantiles of |z| on train
+    const zTr = [], zTe = [];
+    const Xtr = [], ytr = [], Xte = [], yte = [], Xall = [], yall = [];
+    for (let i = START; i < n - h; i++) {
+      const s = Math.sqrt(V[i] * h);
+      const z = (lc[i + h] - lc[i]) / s;
+      const x = feat(i), y = Math.max(-5, Math.min(5, z));
+      if (i + h < nTrain) { zTr.push(Math.abs(z)); Xtr.push(x); ytr.push(y); }
+      else if (i >= nTrain) { zTe.push(Math.abs(z)); Xte.push(x); yte.push(y); }
+      Xall.push(x); yall.push(y);
+    }
+    const q68 = quantile(zTr, 0.6827), q95 = quantile(zTr, 0.95);
+    const cov68 = zTe.filter(z => z <= q68).length / zTe.length;
+    const cov95 = zTe.filter(z => z <= q95).length / zTe.length;
+    // lean model, walk-forward test
+    const lam = 0.02 * Xtr.length;
+    const w = ridge(Xtr, ytr, lam);
+    const pTr = Xtr.map(x => dot(w, x));
+    const thr = quantile(pTr.map(Math.abs), 0.75);
+    let hit = 0, tot = 0, sHit = 0, sTot = 0, upDays = 0, nz = 0;
+    for (let k = 0; k < Xte.length; k++) {
+      const y = yte[k]; if (y === 0) continue;
+      nz++; if (y > 0) upDays++;
+      const p = dot(w, Xte[k]); if (p === 0) continue;
+      const ok = (p > 0) === (y > 0);
+      tot++; if (ok) hit++;
+      if (Math.abs(p) >= thr) { sTot++; if (ok) sHit++; }
+    }
+    // live model refit on everything
+    const wAll = ridge(Xall, yall, 0.02 * Xall.length);
+    const thrAll = quantile(Xall.map(x => Math.abs(dot(wAll, x))), 0.75);
+    const xNow = feat(n - 1);
+    res.horizons[h] = { q68, q95, cov68, cov95, nTest: zTe.length, hit: hit / tot, tot, sHit: sTot ? sHit / sTot : NaN, sTot,
+      baseUp: nz ? Math.max(upDays, nz - upDays) / nz : NaN, pred: dot(wAll, xNow), thr: thrAll };
+  }
+  res.Vnow = V[n - 1];
+  // regime percentile of current 30-min realized vol vs history
+  const hist = []; for (let i = 60; i < n; i += 5) hist.push(rv30[i]);
+  const cur = rv30[n - 1];
+  res.regimePct = hist.filter(x => x <= cur).length / hist.length;
+  res.rv60 = Math.sqrt(mean(cr2, n - 1, 60));
+  res.flow15 = hasFlow ? (cfl[n] - cfl[n - 15]) / 15 : NaN;
+  res.testHours = (B[n - 1].t - B[nTrain].t) / 3600000;
+  return res;
+}
+
+/* ---------- formatting ---------- */
+function dec(p){ return p >= 1000 ? 2 : p >= 100 ? 3 : p >= 1 ? 4 : p >= 0.01 ? 6 : 8; }
+const fp = (p) => p.toLocaleString(undefined, { minimumFractionDigits: dec(p), maximumFractionDigits: dec(p) });
+const pct = (x, d = 2) => (x * 100).toFixed(d) + "%";
+const sgnPct = (x, d = 2) => (x >= 0 ? "+" : "") + (x * 100).toFixed(d) + "%";
+function ciTxt(p, n){ if (!n) return ""; const m = 1.96 * Math.sqrt(p * (1 - p) / n); return `±${(m * 100).toFixed(1)}`; }
+
+/* ---------- render ---------- */
+function renderAll(){
+  if (!bars.length) return;
+  const px = live ? live.c : bars[bars.length - 1].c;
+  $("price").textContent = fp(px);
+  const ref = bars[Math.max(0, bars.length - 60)].c;
+  const ch = px / ref - 1;
+  const chg = $("chg"); chg.textContent = `${sgnPct(ch)} last hour`; chg.style.color = ch >= 0 ? "var(--up)" : "var(--down)";
+  $("srcLabel").textContent = `Source: ${source === "binance" ? "Binance spot" : "Bybit spot (Binance unreachable)"} · ${bars.length.toLocaleString()} candles loaded`;
+  if (!model) return;
+  const M = model;
+  // regime
+  const rp = M.regimePct, pill = $("regimePill");
+  let lab, cls, txt;
+  if (rp < 0.35) { lab = "Calm"; cls = "calm"; txt = "Moves are smaller than usual. Ranges are tight, and breakouts from calm spells can be sharp."; }
+  else if (rp > 0.75) { lab = "Volatile"; cls = "volatile"; txt = "Moves are bigger than usual. Consider wider stops or smaller size."; }
+  else { lab = "Normal"; cls = "normal"; txt = "Movement is in its usual range for this coin."; }
+  pill.textContent = `${lab} · ${Math.round(rp * 100)}th percentile`; pill.className = "pill " + cls;
+  $("regimeBar").style.width = Math.max(2, rp * 100) + "%";
+  $("regimeText").textContent = txt + " Ranked against the last two days.";
+  // ranges
+  for (const h of [1, 5]) {
+    const H = M.horizons[h], s = Math.sqrt(M.Vnow * h);
+    const a68 = H.q68 * s, a95 = H.q95 * s;
+    $("r" + h + "big").textContent = `± ${fp(px * a68)}  (${pct(a68, 3)})`;
+    const box = $("r" + h + "box");
+    box.innerHTML = "";
+    const add = (k, v) => { const a = document.createElement("span"); a.className = "k"; a.textContent = k; const b = document.createElement("span"); b.textContent = v; box.append(a, b); };
+    add("Likely (2 in 3)", `${fp(px * Math.exp(-a68))} – ${fp(px * Math.exp(a68))}`);
+    add("Wide (19 in 20)", `${fp(px * Math.exp(-a95))} – ${fp(px * Math.exp(a95))}`);
+  }
+  // lean
+  const L = M.horizons[5], L1 = M.horizons[1];
+  const score = L.pred / (L.thr || 1); // 1 = threshold
+  const clamp = Math.max(-2, Math.min(2, score));
+  $("needle").style.left = (50 + clamp * 25) + "%";
+  $("leanZone").style.left = "25%"; $("leanZone").style.right = "25%";
+  const lp = $("leanPill");
+  const proven = isFinite(L.sHit) && L.sTot >= 30 && (L.sHit - 1.96 * Math.sqrt(L.sHit * (1 - L.sHit) / L.sTot)) > 0.5;
+  if (Math.abs(score) < 1) { lp.textContent = "No clear lean"; lp.className = "pill flat"; }
+  else {
+    const up = score > 0;
+    lp.textContent = `${up ? "Leans up" : "Leans down"} · ${proven ? "tested edge" : "unproven"}`;
+    lp.className = "pill " + (up ? "up" : "down");
+  }
+  const s1 = L1.pred / (L1.thr || 1);
+  $("lean1").textContent = Math.abs(s1) < 1 ? "No clear lean" : (s1 > 0 ? "Leans up" : "Leans down");
+  $("leanHit").textContent = isFinite(L.sHit) ? `${pct(L.sHit, 1)} ${ciTxt(L.sHit, L.sTot)} (${L.sTot} times)` : "—";
+  const lv = $("leanVerdict");
+  if (proven) { lv.textContent = "Yes, modestly"; lv.style.color = "var(--up)"; }
+  else if (isFinite(L.sHit) && L.sHit > 0.5) { lv.textContent = "Not proven"; lv.style.color = "var(--warn)"; }
+  else { lv.textContent = "No"; lv.style.color = "var(--down)"; }
+  renderBacktest();
+  renderContext(px);
+  renderCalls(px);
+  drawChart(px);
+}
+
+/* ---------- candle calls ---------- */
+function bullProb(H){
+  const score = H.pred / (H.thr || 1);
+  const right = Math.abs(score) >= 1 && isFinite(H.sHit) ? H.sHit : H.hit;
+  const pc = Math.max(0.5, isFinite(right) ? right : 0.5);
+  return H.pred > 0 ? pc : 1 - pc;
+}
+function callLabel(p){ return p >= 0.52 ? ["Bullish", "up"] : p <= 0.48 ? ["Bearish", "down"] : ["Toss-up", "flat"]; }
+function renderCalls(px){
+  const box = $("calls"); box.innerHTML = "";
+  const add = (t, d, cls, s) => { const el = document.createElement("div"); el.className = "call"; const a = document.createElement("span"); a.className = "t"; a.textContent = t; const b = document.createElement("span"); b.className = "d " + cls; b.textContent = d; const c = document.createElement("span"); c.className = "s"; c.textContent = s; el.append(a, b, c); box.append(el); };
+  const H1 = model.horizons[1], H5 = model.horizons[5];
+  if (live) {
+    const left = Math.max(0, (live.ct - Date.now()) / 1000);
+    const a = H1.q68 * Math.sqrt(model.Vnow * Math.max(left, 1) / 60);
+    const cur = live.c >= live.o ? ["Bullish so far", "up"] : ["Bearish so far", "down"];
+    const flip = live.c >= live.o ? live.o : live.o;
+    add(`Live candle · ${Math.round(left)}s left`, cur[0], cur[1], `Likely close ${fp(px * Math.exp(-a))} – ${fp(px * Math.exp(a))} · flips at ${fp(flip)}`);
+  }
+  const p1 = bullProb(H1), l1 = callLabel(p1);
+  add("Next 1-min candle", l1[0], l1[1], `${Math.round(p1 * 100)}% bullish · ${Math.round((1 - p1) * 100)}% bearish`);
+  const p5 = bullProb(H5), l5 = callLabel(p5);
+  add("Next 5 minutes overall", l5[0], l5[1], `${Math.round(p5 * 100)}% bullish · ${Math.round((1 - p5) * 100)}% bearish`);
+}
+
+function verdictCell(ok, meh){ const td = document.createElement("td"); const s = document.createElement("span"); s.className = "verdict " + (ok ? "good" : meh ? "meh" : "bad"); s.textContent = ok ? "On target" : meh ? "Close" : "Off"; td.append(s); return td; }
+function renderBacktest(){
+  const M = model, tb = $("btBody"); tb.innerHTML = "";
+  $("btIntro").textContent = `Tuned on the older 70% of the loaded candles, graded only on the newest ${M.testHours.toFixed(1)} hours it never saw. Re-graded every minute.`;
+  const row = (name, target, actual, cell) => { const tr = document.createElement("tr"); const a = document.createElement("td"); a.textContent = name; const b = document.createElement("td"); b.className = "n"; b.textContent = target; const c = document.createElement("td"); c.className = "n"; c.textContent = actual; tr.append(a, b, c, cell); tb.append(tr); };
+  for (const h of [1, 5]) {
+    const H = M.horizons[h];
+    row(`${h}-min moves inside likely band`, "68%", pct(H.cov68, 1), verdictCell(Math.abs(H.cov68 - 0.6827) < 0.04, Math.abs(H.cov68 - 0.6827) < 0.08));
+    row(`${h}-min moves inside wide band`, "95%", pct(H.cov95, 1), verdictCell(Math.abs(H.cov95 - 0.95) < 0.02, Math.abs(H.cov95 - 0.95) < 0.04));
+  }
+  for (const h of [1, 5]) {
+    const H = M.horizons[h];
+    const lo = H.sHit - 1.96 * Math.sqrt(H.sHit * (1 - H.sHit) / H.sTot);
+    row(`${h}-min direction, all leans`, "> 50%", `${pct(H.hit, 1)} ${ciTxt(H.hit, H.tot)}`, verdictCell(H.hit - 1.96 * Math.sqrt(H.hit * (1 - H.hit) / H.tot) > 0.5, H.hit > 0.5));
+    row(`${h}-min direction, strong leans only`, "> 50%", isFinite(H.sHit) ? `${pct(H.sHit, 1)} ${ciTxt(H.sHit, H.sTot)}` : "—", verdictCell(lo > 0.5, H.sHit > 0.5));
+  }
+  const H5 = M.horizons[5];
+  row("Coin flip baseline (always guess the more common side)", "—", isFinite(H5.baseUp) ? pct(H5.baseUp, 1) : "—", (() => { const td = document.createElement("td"); td.className = "muted"; td.textContent = "Reference"; return td; })());
+}
+
+function renderContext(px){
+  const M = model;
+  if (ctx.dvol) {
+    const sm = ctx.dvol / 100 / Math.sqrt(525600);
+    $("cDvol").textContent = `DVOL ${ctx.dvol.toFixed(1)} · 5-min ± ${pct(sm * Math.sqrt(5), 3)}`;
+    const ratio = M.rv60 / sm;
+    $("cRatio").textContent = `${ratio.toFixed(2)}× ${ratio > 1.3 ? "(moving more than priced)" : ratio < 0.8 ? "(quieter than priced)" : "(about as priced)"}`;
+  } else { $("cDvol").textContent = /^(BTC|ETH)/.test(symbol) ? "Loading…" : "Not available for this coin"; $("cRatio").textContent = "—"; }
+  if (ctx.funding != null) {
+    const f = ctx.funding;
+    $("cFund").textContent = `${sgnPct(f, 4)} ${f > 0.0003 ? "(longs crowded)" : f < -0.0001 ? "(shorts crowded)" : "(neutral)"}`;
+    $("cBasis").textContent = sgnPct(ctx.basis, 3);
+  } else { $("cFund").textContent = ctx.futErr ? "No futures market found" : "Loading…"; $("cBasis").textContent = "—"; }
+  $("cOI").textContent = ctx.oiChg != null ? sgnPct(ctx.oiChg, 2) + (ctx.oiChg > 0.01 ? " (new positions opening)" : ctx.oiChg < -0.01 ? " (positions closing)" : "") : (ctx.futErr ? "—" : "Loading…");
+  $("cFlow").textContent = isFinite(M.flow15) ? `${Math.round((M.flow15 + 1) * 50)}% buy-side ${M.flow15 > 0.1 ? "(buyers pushing)" : M.flow15 < -0.1 ? "(sellers pushing)" : "(balanced)"}` : "Not available from backup source";
+}
+
+/* ---------- chart ---------- */
+function cssv(n){ return getComputedStyle(document.documentElement).getPropertyValue(n).trim(); }
+function drawChart(px){
+  const cv = $("chart"), box = cv.parentElement;
+  const W = box.clientWidth, Hh = box.clientHeight, dpr = window.devicePixelRatio || 1;
+  cv.width = W * dpr; cv.height = Hh * dpr;
+  const g = cv.getContext("2d"); g.setTransform(dpr, 0, 0, dpr, 0, 0); g.clearRect(0, 0, W, Hh);
+  const show = bars.slice(-90).concat(live ? [live] : []);
+  if (!show.length || !model) return;
+  const H5 = model.horizons[5], fut = 5;
+  const cone = []; for (let k = 0; k <= fut; k++) { const s = Math.sqrt(model.Vnow * Math.max(k, 0.0001)); cone.push({ a68: H5.q68 * s, a95: H5.q95 * s }); }
+  let lo = Math.min(...show.map(b => b.l), px * Math.exp(-cone[fut].a95)), hi = Math.max(...show.map(b => b.h), px * Math.exp(cone[fut].a95));
+  const pad = (hi - lo) * 0.06; lo -= pad; hi += pad;
+  const L = 8, R = 74, T = 10, Bm = 24, cw = W - L - R, ch = Hh - T - Bm;
+  const slots = show.length + fut + 1, sw = cw / slots;
+  const y = v => T + (hi - v) / (hi - lo) * ch, x = i => L + (i + 0.5) * sw;
+  const ink = cssv("--ink"), muted = cssv("--muted"), line = cssv("--line"), up = cssv("--up"), down = cssv("--down"), accent = cssv("--accent");
+  g.font = `11px ${cssv("--f-num")}`; g.textBaseline = "middle";
+  // grid
+  g.strokeStyle = line; g.lineWidth = 1; g.fillStyle = muted;
+  for (let k = 0; k <= 4; k++) { const v = lo + (hi - lo) * k / 4, yy = Math.round(y(v)) + .5; g.beginPath(); g.moveTo(L, yy); g.lineTo(W - R, yy); g.stroke(); g.fillText(fp(v), W - R + 6, yy); }
+  // time labels
+  g.textBaseline = "top";
+  for (let i = 0; i < show.length; i += 30) { const d = new Date(show[i].t); g.fillText(d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }), x(i) - 14, Hh - Bm + 6); }
+  // cone
+  const x0 = x(show.length - 1);
+  const band = (key, col) => { g.beginPath(); for (let k = 0; k <= fut; k++) g.lineTo(x0 + k * sw, y(px * Math.exp(cone[k][key]))); for (let k = fut; k >= 0; k--) g.lineTo(x0 + k * sw, y(px * Math.exp(-cone[k][key]))); g.closePath(); g.fillStyle = col; g.fill(); };
+  band("a95", cssv("--band95")); band("a68", cssv("--band68"));
+  // candles
+  const bw = Math.max(1, sw * 0.62);
+  show.forEach((b, i) => {
+    const col = b.c >= b.o ? up : down; g.strokeStyle = col; g.fillStyle = col;
+    g.beginPath(); g.moveTo(Math.round(x(i)) + .5, y(b.h)); g.lineTo(Math.round(x(i)) + .5, y(b.l)); g.stroke();
+    const top = y(Math.max(b.o, b.c)), hgt = Math.max(1, Math.abs(y(b.o) - y(b.c)));
+    g.fillRect(x(i) - bw / 2, top, bw, hgt);
+  });
+  // projected candles
+  {
+    const H1 = model.horizons[1], s1 = Math.sqrt(model.Vnow);
+    const sc = H5.pred / (H5.thr || 1);
+    const drift = Math.abs(sc) >= 1 ? H5.pred * s1 * Math.sqrt(5) / 5 : 0;
+    const pcol = drift > 0 ? up : drift < 0 ? down : muted;
+    let o = px;
+    g.lineWidth = 1.2; g.setLineDash([3, 2]);
+    for (let k = 1; k <= fut; k++) {
+      const c = o * Math.exp(drift), wick = H1.q68 * s1;
+      const hh = Math.max(o, c) * Math.exp(wick * 0.7), ll = Math.min(o, c) * Math.exp(-wick * 0.7);
+      const cx = Math.round(x0 + k * sw) + .5;
+      g.strokeStyle = pcol; g.globalAlpha = 1 - k * 0.12;
+      g.beginPath(); g.moveTo(cx, y(hh)); g.lineTo(cx, y(Math.max(o, c))); g.moveTo(cx, y(Math.min(o, c))); g.lineTo(cx, y(ll)); g.stroke();
+      const top = y(Math.max(o, c)), hgt = Math.max(2, Math.abs(y(o) - y(c)));
+      g.fillStyle = pcol; g.globalAlpha = 0.18 * (1 - k * 0.12); g.fillRect(cx - bw / 2, top, bw, hgt);
+      g.globalAlpha = 1 - k * 0.12; g.strokeRect(cx - bw / 2, top, bw, hgt);
+      o = c;
+    }
+    g.globalAlpha = 1; g.setLineDash([]); g.lineWidth = 1;
+  }
+  // price line + tag
+  g.strokeStyle = accent; g.setLineDash([3, 3]); g.beginPath(); g.moveTo(L, y(px)); g.lineTo(W - R, y(px)); g.stroke(); g.setLineDash([]);
+  g.fillStyle = accent; g.fillRect(W - R + 2, y(px) - 9, R - 4, 18); g.fillStyle = "#fff"; g.textBaseline = "middle"; g.fillText(fp(px), W - R + 6, y(px));
+  // cone end labels
+  g.fillStyle = muted; g.textBaseline = "middle";
+  g.fillText("+5m", x0 + fut * sw - 10, T + 6);
+}
+window.addEventListener("resize", () => { if (model) drawChart(live ? live.c : bars[bars.length - 1].c); });
+try { matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => model && renderAll()); } catch (e) {}
+new MutationObserver(() => model && renderAll()).observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
+
+/* ---------- loops ---------- */
+function mergeBars(nb){
+  const now = Date.now();
+  for (const b of nb) {
+    if (b.ct >= now) { live = b; continue; }
+    const last = bars[bars.length - 1];
+    if (!last || b.t > last.t) bars.push(b); else if (b.t === last.t) bars[bars.length - 1] = b;
+  }
+  if (live && bars.length && live.t <= bars[bars.length - 1].t) live = null;
+  if (bars.length > 3200) bars = bars.slice(-3000);
+}
+async function loadContext(){
+  lastCtx = Date.now();
+  const base = symbol.replace(/USDT$|USDC$/, "");
+  try {
+    const p = await getJSON(`https://fapi.binance.com/fapi/v1/premiumIndex?symbol=${symbol}`);
+    if (p && p.markPrice) { ctx.funding = +p.lastFundingRate; ctx.basis = +p.markPrice / +p.indexPrice - 1; ctx.futErr = false; } else ctx.futErr = true;
+    const oi = await getJSON(`https://fapi.binance.com/futures/data/openInterestHist?symbol=${symbol}&period=5m&limit=13`);
+    if (Array.isArray(oi) && oi.length > 1) ctx.oiChg = +oi[oi.length - 1].sumOpenInterest / +oi[0].sumOpenInterest - 1;
+  } catch (e) { if (isStop(e)) throw e; ctx.futErr = true; }
+  if (base === "BTC" || base === "ETH") {
+    try {
+      const end = Date.now(), st = end - 3 * 3600000;
+      const d = await getJSON(`https://www.deribit.com/api/v2/public/get_volatility_index_data?currency=${base}&start_timestamp=${st}&end_timestamp=${end}&resolution=60`);
+      const rows = d && d.result && d.result.data;
+      if (Array.isArray(rows) && rows.length) ctx.dvol = +rows[rows.length - 1][4];
+    } catch (e) { if (isStop(e)) throw e; }
+  } else ctx.dvol = null;
+}
+function isStop(e){ return e && ["not_in_manifest", "cancelled", "approval_required", "server_not_connected", "not_granted", "capability_disabled", "blocked_by_policy", "consent_required"].includes(e.code); }
+function handleStop(e){
+  running = false; clearTimeout(pollTimer);
+  $("start").textContent = "Resume live feed"; $("start").disabled = false;
+  const msg = {
+    server_not_connected: "Live data needs the Claude desktop app, because the page reads exchange data through its built-in browser. Open this page in the Claude desktop app and press Start.",
+    not_in_manifest: "The live feed wasn't allowed. Press Resume live feed and choose Allow when Claude asks to use its browser.",
+    approval_required: "Claude needs your OK to open the exchange data pages. Press Resume live feed and allow it.",
+    cancelled: "The request was declined. Press Resume live feed to try again.",
+  }[e.code] || "The live feed stopped. Press Resume live feed to try again.";
+  const detail = " Error code: " + (e.code || "unknown") + (e.message ? " (" + String(e.message).slice(0, 160).replace(/[<>&]/g, "") + ")" : "");
+  setStatus("Stopped", "err"); showNotice(`<b>Feed paused.</b> <span>${msg}${detail}</span>`, true);
+}
+async function tick(){
+  if (!running || busy) return;
+  busy = true;
+  try {
+    const nb = await fetchKlines(3);
+    const before = bars.length ? bars[bars.length - 1].t : 0;
+    mergeBars(nb);
+    if (bars[bars.length - 1].t !== before) model = analyze(bars);
+    if (Date.now() - lastCtx > CTX_MS) await loadContext();
+    failCount = 0;
+    hideNotice();
+    setStatus(`Live · updated ${new Date().toLocaleTimeString()} · refreshes every 15 seconds`, "live");
+    renderAll();
+  } catch (e) {
+    if (isStop(e)) { busy = false; return handleStop(e); }
+    failCount++;
+    setStatus(`Connection hiccup (${e.message || e.code || "error"}). Retrying…`, "err");
+    if (failCount >= 4) { busy = false; return handleStop(e); }
+  }
+  busy = false;
+  if (running) pollTimer = setTimeout(tick, POLL_MS);
+}
+async function start(){
+  const custom = $("custom").value.trim().toUpperCase().replace(/[^A-Z0-9]/g, "");
+  symbol = custom || $("coin").value;
+  if (custom && ![...$("coin").options].some(o => o.value === custom)) { const o = document.createElement("option"); o.textContent = custom; $("coin").appendChild(o); }
+  $("coin").value = symbol; $("custom").value = "";
+  try { localStorage.setItem("radar.coin", symbol); } catch (e) {}
+  $("pairLabel").textContent = symbol;
+  clearTimeout(pollTimer); running = false;
+  $("start").disabled = true; hideNotice();
+  bars = []; live = null; model = null; ctx = {}; source = "binance";
+  setStatus("Loading history 1 of 3…");
+  while (busy) await new Promise(r => setTimeout(r, 200));
+  busy = true;
+  try {
+    let hist;
+    try { hist = await loadHistory(); }
+    catch (e) { if (isStop(e)) throw e; source = "bybit"; setStatus("Binance didn't answer, trying Bybit…"); hist = await loadHistory(); }
+    mergeBars(hist);
+    if (bars.length < 600) throw { code: "short", message: "Not enough candle history for this pair. Check the pair name, for example ARBUSDT." };
+    model = analyze(bars);
+    renderAll();
+    setStatus("Loading funding, open interest and options data…");
+    await loadContext();
+    renderAll();
+    running = true; busy = false;
+    $("start").textContent = "Restart"; $("start").disabled = false;
+    setStatus(`Live · updated ${new Date().toLocaleTimeString()}`, "live");
+    pollTimer = setTimeout(tick, POLL_MS);
+  } catch (e) {
+    busy = false;
+    if (isStop(e)) return handleStop(e);
+    $("start").disabled = false;
+    setStatus("Couldn't load data", "err");
+    const p = document.createElement("span"); p.textContent = e.message || String(e.code || e);
+    $("notice").innerHTML = "<b>Couldn't load this coin.</b> "; $("notice").append(p); $("notice").className = "notice err"; $("notice").hidden = false;
+  }
+}
+$("start").addEventListener("click", start);
+start();
+$("coin").addEventListener("change", () => { $("pairLabel").textContent = $("coin").value; if (running || model) start(); });
+$("custom").addEventListener("keydown", e => { if (e.key === "Enter") start(); });
+document.addEventListener("visibilitychange", () => { if (!document.hidden && running && !busy) { clearTimeout(pollTimer); tick(); } });
+})();
+</script>
+
+</body></html>
