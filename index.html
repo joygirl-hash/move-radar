@@ -70,6 +70,9 @@ button:disabled{opacity:.5;cursor:default}
 .canvasbox{position:relative;width:100%;height:520px}
 @media (max-width:700px){.canvasbox{height:380px}}
 .charthead{display:flex;flex-wrap:wrap;gap:8px 16px;align-items:center;justify-content:space-between}
+.zoom{display:inline-flex;align-items:center;gap:6px}
+.zoom input{width:140px}
+.zb{padding:4px 10px;font-size:1rem;line-height:1}
 .seg{display:inline-flex;border:1px solid var(--line);border-radius:6px;overflow:hidden}
 .seg button{background:transparent;color:var(--ink);border:0;border-radius:0;padding:6px 12px;font-weight:500}
 .seg button[aria-pressed="true"]{background:var(--accent);color:#fff}
@@ -228,10 +231,16 @@ details p,details li{max-width:72ch;color:var(--muted)}
         <button type="button" data-cs="1" aria-pressed="true">1 min</button>
         <button type="button" data-cs="5" aria-pressed="false">5 min</button>
       </div>
+      <span class="zoom">
+        <button type="button" class="ghost zb" id="zoomOut" aria-label="Zoom out, show more candles">−</button>
+        <input type="range" id="zoom" min="20" max="600" step="5" value="150" aria-label="Number of past candles shown">
+        <button type="button" class="ghost zb" id="zoomIn" aria-label="Zoom in, show fewer candles">+</button>
+        <span class="small muted num" id="zoomLbl">150 candles</span>
+      </span>
       </div>
     </div>
     <div class="canvasbox"><canvas id="chart" aria-label="Candlestick chart with projected candles and a forecast cone"></canvas></div>
-    <span class="small muted">Outlined candles to the right of the live candle are projections. Green or red means the model leans that way, grey means a toss-up. Wicks show the likely move per candle. Dark band: likely range (2 in 3). Light band: wide range (19 in 20). Switch Candles to 5 min for a cleaner 15-minute or 1-hour view. Times in your local time.</span>
+    <span class="small muted">Outlined candles to the right of the live candle are projections. Green or red means the model leans that way, grey means a toss-up. Wicks show the likely move per candle. Dark band: likely range (2 in 3). Light band: wide range (19 in 20). Use − and + or the slider (or scroll on the chart) to show more or fewer past candles. Switch Candles to 5 min to look further back. Times in your local time.</span>
   </section>
 
   <section class="grid2b">
@@ -667,7 +676,8 @@ function renderContext(px){
 
 /* ---------- chart ---------- */
 function cssv(n){ return getComputedStyle(document.documentElement).getPropertyValue(n).trim(); }
-let HZ = 5, CS = 1;
+let HZ = 5, CS = 1, ZOOM = 150;
+try { const zz = +localStorage.getItem("radar.zoom"); if (zz >= 20 && zz <= 600) ZOOM = zz; } catch (e) {}
 try { const z = +localStorage.getItem("radar.hz"); if ([1, 5, 15, 60].includes(z)) HZ = z; const c = +localStorage.getItem("radar.cs"); if ([1, 5].includes(c)) CS = c; } catch (e) {}
 function syncSeg(){
   document.querySelectorAll(".seg button[data-hz]").forEach(b => b.setAttribute("aria-pressed", String(+b.dataset.hz === HZ)));
@@ -675,6 +685,17 @@ function syncSeg(){
 }
 syncSeg();
 const redraw = () => { if (model) drawChart(live ? live.c : bars[bars.length - 1].c); };
+function setZoom(v){
+  ZOOM = Math.max(20, Math.min(600, Math.round(v / 5) * 5));
+  $("zoom").value = String(ZOOM); $("zoomLbl").textContent = ZOOM + " candles";
+  try { localStorage.setItem("radar.zoom", String(ZOOM)); } catch (e) {}
+  redraw();
+}
+$("zoom").value = String(ZOOM); $("zoomLbl").textContent = ZOOM + " candles";
+$("zoom").addEventListener("input", e => setZoom(+e.target.value));
+$("zoomOut").addEventListener("click", () => setZoom(ZOOM * 1.4));
+$("zoomIn").addEventListener("click", () => setZoom(ZOOM / 1.4));
+$("chart").addEventListener("wheel", e => { e.preventDefault(); setZoom(ZOOM * (e.deltaY > 0 ? 1.15 : 1 / 1.15)); }, { passive: false });
 document.querySelectorAll(".seg button[data-hz]").forEach(b => b.addEventListener("click", () => {
   HZ = +b.dataset.hz; if (HZ <= 5) CS = 1; syncSeg(); try { localStorage.setItem("radar.hz", String(HZ)); localStorage.setItem("radar.cs", String(CS)); } catch (e) {} redraw();
 }));
@@ -698,7 +719,7 @@ function drawChart(px){
   if (!model || !bars.length) return;
   const step = CS === 5 && HZ >= 15 ? 5 : 1;      // minutes per candle
   const fut = HZ / step;                           // projected candles
-  const histN = step === 5 ? (HZ === 60 ? 36 : 24) : HZ === 60 ? 60 : HZ === 15 ? 45 : HZ === 1 ? 30 : 40;
+  const histN = Math.min(ZOOM, Math.floor(bars.length / step) - 2);
   const src = bars.slice(-(histN * step + step)).concat(live ? [live] : []);
   let show = step === 1 ? src.slice(-(histN + (live ? 1 : 0))) : aggregate(src, step).slice(-histN - 1);
   if (!show.length) return;
@@ -715,22 +736,24 @@ function drawChart(px){
   let hi = Math.max(...show.map(b => b.h), ...proj.map(p => p.h), px * Math.exp(cone[fut].a95));
   const pad = (hi - lo) * 0.06; lo -= pad; hi += pad;
   const L = 8, R = 84, T = 26, Bm = 26, cw = W - L - R, ch = Hh - T - Bm;
-  const slots = show.length + fut + 1, sw = cw / slots;
+  // the forecast always gets at least 20% of the width, so projected candles stay readable when zoomed out
+  const futW = Math.max(cw * 0.2, fut * cw / (show.length + fut + 1));
+  const sw = (cw - futW) / show.length, fsw = futW / (fut + 0.5);
   const y = v => T + (hi - v) / (hi - lo) * ch, x = i => L + (i + 0.5) * sw;
   const muted = cssv("--muted"), line = cssv("--line"), up = cssv("--up"), down = cssv("--down"), accent = cssv("--accent");
   g.font = `12px ${cssv("--f-num")}`; g.textBaseline = "middle";
   g.strokeStyle = line; g.lineWidth = 1; g.fillStyle = muted;
   for (let k = 0; k <= 5; k++) { const v = lo + (hi - lo) * k / 5, yy = Math.round(y(v)) + .5; g.beginPath(); g.moveTo(L, yy); g.lineTo(W - R, yy); g.stroke(); g.fillText(fp(v), W - R + 6, yy); }
   g.textBaseline = "top";
-  const every = Math.max(1, Math.round(show.length / 4));
+  const every = Math.max(1, Math.round(show.length / 6));
   for (let i = 0; i < show.length; i += every) { const d = new Date(show[i].t); g.fillText(d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }), Math.max(L, x(i) - 16), Hh - Bm + 7); }
   const x0 = x(show.length - 1);
   // divider between now and the future
   g.strokeStyle = line; g.setLineDash([2, 4]); g.beginPath(); g.moveTo(x0 + sw / 2, T - 16); g.lineTo(x0 + sw / 2, Hh - Bm); g.stroke(); g.setLineDash([]);
   g.fillStyle = muted; g.textBaseline = "top"; g.fillText("Forecast →", Math.min(x0 + sw / 2 + 6, W - R - 80), T - 18);
-  const band = (key, col) => { g.beginPath(); for (let k = 0; k <= fut; k++) g.lineTo(x0 + k * sw, y(px * Math.exp(cone[k][key]))); for (let k = fut; k >= 0; k--) g.lineTo(x0 + k * sw, y(px * Math.exp(-cone[k][key]))); g.closePath(); g.fillStyle = col; g.fill(); };
+  const band = (key, col) => { g.beginPath(); for (let k = 0; k <= fut; k++) g.lineTo(x0 + k * fsw, y(px * Math.exp(cone[k][key]))); for (let k = fut; k >= 0; k--) g.lineTo(x0 + k * fsw, y(px * Math.exp(-cone[k][key]))); g.closePath(); g.fillStyle = col; g.fill(); };
   band("a95", cssv("--band95")); band("a68", cssv("--band68"));
-  const bw = Math.max(2, sw * 0.7);
+  const bw = Math.max(1, sw * 0.7);
   show.forEach((b, i) => {
     const col = b.c >= b.o ? up : down; g.strokeStyle = col; g.fillStyle = col; g.lineWidth = Math.max(1, sw * 0.08);
     g.beginPath(); g.moveTo(x(i), y(b.h)); g.lineTo(x(i), y(b.l)); g.stroke();
@@ -738,18 +761,18 @@ function drawChart(px){
     g.fillRect(x(i) - bw / 2, top, bw, hgt);
   });
   // highlight the live candle
-  { const b = show[show.length - 1]; g.strokeStyle = accent; g.lineWidth = 2; g.strokeRect(x0 - bw / 2 - 3, y(b.h) - 3, bw + 6, Math.max(6, y(b.l) - y(b.h) + 6)); }
+  { const b = show[show.length - 1]; const pw = Math.max(bw, 6); g.strokeStyle = accent; g.lineWidth = 2; g.strokeRect(x0 - pw / 2 - 3, y(b.h) - 3, pw + 6, Math.max(6, y(b.l) - y(b.h) + 6)); }
   // projected candles
   const pcol = driftPer > 0 ? up : driftPer < 0 ? down : muted;
   proj.forEach((p, j) => {
-    const k = j + 1, cx = x0 + k * sw, fade = Math.max(0.35, 1 - j * (0.6 / fut));
+    const k = j + 1, cx = x0 + k * fsw, fade = Math.max(0.35, 1 - j * (0.6 / fut));
     g.globalAlpha = fade; g.strokeStyle = pcol; g.lineWidth = Math.max(1.5, sw * 0.08);
     g.beginPath(); g.moveTo(cx, y(p.h)); g.lineTo(cx, y(Math.max(p.o, p.c))); g.moveTo(cx, y(Math.min(p.o, p.c))); g.lineTo(cx, y(p.l)); g.stroke();
     // body: the leaned move, never thinner than half the likely 1-candle move so it stays visible
     const mid = (p.o + p.c) / 2, half = Math.max(Math.abs(p.c - p.o) / 2, mid * (Math.exp(wick * 0.5) - 1));
-    const top = y(mid + half), hgt = Math.max(6, y(mid - half) - top);
-    g.globalAlpha = 0.35 * fade; g.fillStyle = pcol; g.fillRect(cx - bw / 2, top, bw, hgt);
-    g.globalAlpha = fade; g.lineWidth = 2; g.setLineDash([4, 3]); g.strokeRect(cx - bw / 2, top, bw, hgt); g.setLineDash([]);
+    const top = y(mid + half), hgt = Math.max(6, y(mid - half) - top), pbw = Math.max(3, Math.min(fsw * 0.7, 40));
+    g.globalAlpha = 0.35 * fade; g.fillStyle = pcol; g.fillRect(cx - pbw / 2, top, pbw, hgt);
+    g.globalAlpha = fade; g.lineWidth = pbw > 8 ? 2 : 1; g.setLineDash(pbw > 8 ? [4, 3] : []); g.strokeRect(cx - pbw / 2, top, pbw, hgt); g.setLineDash([]);
   });
   g.globalAlpha = 1; g.lineWidth = 1;
   // signal markers (1-minute view only)
@@ -757,7 +780,8 @@ function drawChart(px){
     const byT = new Map(model.signal.marks.map(m => [m.t, m]));
     show.forEach((b, i) => {
       const m = byT.get(b.t); if (!m) return;
-      const col = m.dir > 0 ? up : down, cx = x(i), sz = Math.max(5, Math.min(9, sw * 0.5));
+      if (sw < 3) return;
+      const col = m.dir > 0 ? up : down, cx = x(i), sz = Math.max(3, Math.min(9, sw * 0.5));
       const yy = m.dir > 0 ? y(b.l) + sz + 6 : y(b.h) - sz - 6;
       g.beginPath();
       if (m.dir > 0) { g.moveTo(cx, yy - sz); g.lineTo(cx - sz, yy + sz * 0.7); g.lineTo(cx + sz, yy + sz * 0.7); }
@@ -783,7 +807,7 @@ function drawChart(px){
   g.fillStyle = accent; g.fillRect(W - R + 2, y(px) - 10, R - 4, 20); g.fillStyle = "#fff"; g.textBaseline = "middle"; g.fillText(fp(px), W - R + 6, y(px));
   // end-of-forecast labels
   g.fillStyle = muted; g.textBaseline = "middle";
-  const xe = x0 + fut * sw;
+  const xe = x0 + fut * fsw;
   g.fillText(fp(px * Math.exp(cone[fut].a68)), Math.min(xe - 30, W - R - 70), y(px * Math.exp(cone[fut].a68)) - 10);
   g.fillText(fp(px * Math.exp(-cone[fut].a68)), Math.min(xe - 30, W - R - 70), y(px * Math.exp(-cone[fut].a68)) + 10);
   const span = histN * step, hzTxt = HZ === 60 ? "1 hour" : HZ === 1 ? "1 minute" : HZ + " minutes";
