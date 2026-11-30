@@ -83,6 +83,12 @@ details{background:var(--panel);border:1px solid var(--line);border-radius:8px;p
 summary{cursor:pointer;font-weight:600;font-family:var(--f-display)}
 details p,details li{max-width:72ch;color:var(--muted)}
 .empty{color:var(--muted);font-style:italic}
+.sighead{display:flex;flex-wrap:wrap;gap:8px 16px;align-items:center;justify-content:space-between}
+.sighead select{margin-left:6px}
+.sigrow{display:flex;flex-wrap:wrap;gap:14px;align-items:center}
+.sigbig{font-family:var(--f-display);font-weight:700;font-size:1.6rem;letter-spacing:.04em;padding:6px 18px;border-radius:8px;border:2px solid currentColor}
+.sigbig.buy{color:var(--up)} .sigbig.sell{color:var(--down)} .sigbig.wait{color:var(--muted)}
+.sigwhy{display:flex;flex-direction:column;gap:4px;min-width:0;flex:1 1 260px}
 .candlecalls{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:8px}
 .call{border:1px solid var(--line);border-radius:6px;padding:8px 10px;display:flex;flex-direction:column;gap:2px;min-width:0}
 .call .t{font-size:.72rem;text-transform:uppercase;letter-spacing:.06em;color:var(--muted)}
@@ -121,6 +127,30 @@ details p,details li{max-width:72ch;color:var(--muted)}
     <span class="px num" id="price">—</span>
     <span class="num small" id="chg">—</span>
     <span class="muted small" id="srcLabel">Source: waiting</span>
+  </section>
+
+  <section class="card sigcard" id="sigCard">
+    <div class="sighead">
+      <h2>Trade signal on the live candle</h2>
+      <label class="small muted" for="fee">Your trading fees
+        <select id="fee">
+          <option value="0.001">Futures, about 0.10% round trip</option>
+          <option value="0.002">Spot, about 0.20% round trip</option>
+        </select>
+      </label>
+    </div>
+    <div class="sigrow">
+      <span class="sigbig wait" id="sigBig">WAIT</span>
+      <div class="sigwhy">
+        <span id="sigWhy" class="small">Appears once data has loaded.</span>
+        <span id="sigLevels" class="small muted num"></span>
+      </div>
+    </div>
+    <div class="tablewrap"><table>
+      <thead><tr><th>Setup</th><th>What triggers it</th><th>Times, last ~15 h</th><th>Right</th><th>Avg move after fees</th><th>Allowed to signal?</th></tr></thead>
+      <tbody id="sigBody"><tr><td colspan="6" class="empty">Appears once data has loaded.</td></tr></tbody>
+    </table></div>
+    <p class="small muted" style="margin:0">A setup only turns into BUY or SELL after it has proven itself on this coin's recent candles: right clearly more than half the time, and making more than your fees on average. Otherwise it shows WAIT, even when the setup is active. Arrows on the chart mark where each setup fired. Filled arrows worked, hollow ones didn't.</p>
   </section>
 
   <section class="grid3">
@@ -362,6 +392,7 @@ function analyze(B){
       tot++; if (ok) hit++;
       if (Math.abs(p) >= thr) { sTot++; if (ok) sHit++; }
     }
+    if (h === 5) { res._w5 = w; res._thr5 = thr; }
     // live model refit on everything
     const wAll = ridge(Xall, yall, 0.02 * Xall.length);
     const thrAll = quantile(Xall.map(x => Math.abs(dot(wAll, x))), 0.75);
@@ -370,6 +401,36 @@ function analyze(B){
       baseUp: nz ? Math.max(upDays, nz - upDays) / nz : NaN, pred: dot(wAll, xNow), thr: thrAll };
   }
   res.Vnow = V[n - 1];
+  // ---- trade signals, graded walk-forward on the unseen newest 30% ----
+  {
+    const SH = 5;
+    const stats = { lean: { n: 0, win: 0, sum: 0 }, stretch: { n: 0, win: 0, sum: 0 } };
+    const marks = [];
+    let prev = 0;
+    for (let i = Math.max(nTrain, START); i < n; i++) {
+      const x = feat(i);
+      const p = dot(res._w5, x);
+      const dl = Math.abs(p) >= res._thr5 && p !== 0 ? Math.sign(p) : 0;
+      const ds = x[6] <= -1.5 ? 1 : x[6] >= 1.5 ? -1 : 0;
+      const done = i + SH < n;
+      const ret = done ? (lc[i + SH] - lc[i]) : null;
+      if (done) {
+        if (dl) { const g = ret * dl; stats.lean.n++; stats.lean.sum += g; if (g > 0) stats.lean.win++; }
+        if (ds) { const g = ret * ds; stats.stretch.n++; stats.stretch.sum += g; if (g > 0) stats.stretch.win++; }
+      }
+      const dir = dl || ds;
+      if (dir && dir !== prev) marks.push({ t: B[i].t, dir, kind: dl ? "lean" : "stretch", ret: done ? ret * dir : null });
+      prev = dir;
+    }
+    const xNow = feat(n - 1);
+    const H5 = res.horizons[5];
+    res.signal = {
+      stats, marks,
+      leanDir: Math.abs(H5.pred) >= H5.thr && H5.pred !== 0 ? Math.sign(H5.pred) : 0,
+      stretchDir: xNow[6] <= -1.5 ? 1 : xNow[6] >= 1.5 ? -1 : 0,
+      stretchZ: xNow[6]
+    };
+  }
   // regime percentile of current 30-min realized vol vs history
   const hist = []; for (let i = 60; i < n; i += 5) hist.push(rv30[i]);
   const cur = rv30[n - 1];
@@ -442,6 +503,7 @@ function renderAll(){
   renderBacktest();
   renderContext(px);
   renderCalls(px);
+  renderSignal(px);
   drawChart(px);
 }
 
@@ -453,6 +515,64 @@ function bullProb(H){
   return H.pred > 0 ? pc : 1 - pc;
 }
 function callLabel(p){ return p >= 0.52 ? ["Bullish", "up"] : p <= 0.48 ? ["Bearish", "down"] : ["Toss-up", "flat"]; }
+let FEE = 0.001;
+try { const f = localStorage.getItem("radar.fee"); if (f) FEE = +f; } catch (e) {}
+$("fee").value = String(FEE);
+$("fee").addEventListener("change", () => { FEE = +$("fee").value; try { localStorage.setItem("radar.fee", String(FEE)); } catch (e) {} if (model) renderAll(); });
+const SETUPS = {
+  lean: { name: "Momentum and flow lean", trig: "The direction model's strongest 25% of readings" },
+  stretch: { name: "Stretched from 1-hour average", trig: "Price far below (buy) or above (sell) the 1-hour volume-weighted average, betting on a snap back" }
+};
+function setupVerdict(st){
+  if (st.n < 30) return { ok: false, why: "Not enough history yet" };
+  const p = st.win / st.n, lo = p - 1.96 * Math.sqrt(p * (1 - p) / st.n), avg = st.sum / st.n - FEE;
+  if (lo <= 0.5) return { ok: false, why: "Not clearly better than a coin flip" };
+  if (avg <= 0) return { ok: false, why: "Right often, but fees eat the gain" };
+  return { ok: true, why: "Yes" };
+}
+function renderSignal(px){
+  const S = model.signal; if (!S) return;
+  const tb = $("sigBody"); tb.innerHTML = "";
+  const verdicts = {};
+  for (const k of ["lean", "stretch"]) {
+    const st = S.stats[k], v = setupVerdict(st); verdicts[k] = v;
+    const tr = document.createElement("tr");
+    const cells = [SETUPS[k].name, SETUPS[k].trig, String(st.n),
+      st.n ? pct(st.win / st.n, 1) : "—",
+      st.n ? sgnPct(st.sum / st.n - FEE, 3) : "—"];
+    cells.forEach((c, j) => { const td = document.createElement("td"); td.textContent = c; if (j >= 2) td.className = "n"; tr.append(td); });
+    const td = document.createElement("td"); const sp = document.createElement("span"); sp.className = "verdict " + (v.ok ? "good" : "bad"); sp.textContent = v.why; td.append(sp); tr.append(td);
+    tb.append(tr);
+  }
+  const active = [];
+  if (S.leanDir) active.push({ k: "lean", dir: S.leanDir });
+  if (S.stretchDir) active.push({ k: "stretch", dir: S.stretchDir });
+  const proven = active.filter(a => verdicts[a.k].ok);
+  const big = $("sigBig"), why = $("sigWhy"), lv = $("sigLevels");
+  const H5 = model.horizons[5], s5 = Math.sqrt(model.Vnow * 5), a68 = H5.q68 * s5, a95 = H5.q95 * s5;
+  lv.textContent = "";
+  const dirs = new Set(proven.map(a => a.dir));
+  if (proven.length && dirs.size === 1) {
+    const d = proven[0].dir;
+    big.textContent = d > 0 ? "BUY" : "SELL"; big.className = "sigbig " + (d > 0 ? "buy" : "sell");
+    why.textContent = `${proven.map(a => SETUPS[a.k].name).join(" + ")} is active and has a tested edge on this coin. Hold for about 5 minutes.`;
+    const stop = d > 0 ? px * Math.exp(-a95) : px * Math.exp(a95);
+    const tgt = d > 0 ? px * Math.exp(a68) : px * Math.exp(-a68);
+    lv.textContent = `Entry ~${fp(px)} · Target ${fp(tgt)} · Stop ${fp(stop)} · Reward to risk ${(a68 / a95).toFixed(2)}`;
+  } else if (proven.length) {
+    big.textContent = "WAIT"; big.className = "sigbig wait";
+    why.textContent = "Two tested setups point opposite ways. Stay out until they agree.";
+  } else if (active.length) {
+    big.textContent = "WAIT"; big.className = "sigbig wait";
+    const a = active[0];
+    why.textContent = `${SETUPS[a.k].name} says ${a.dir > 0 ? "buy" : "sell"}, but it hasn't proven itself on this coin lately (${verdicts[a.k].why.toLowerCase()}). Treat it as a hint, not a trade.`;
+  } else {
+    big.textContent = "WAIT"; big.className = "sigbig wait";
+    why.textContent = "No setup is active on this candle. Patience is a position.";
+  }
+  model.signal.live = big.textContent;
+}
+
 function renderCalls(px){
   const box = $("calls"); box.innerHTML = "";
   const add = (t, d, cls, s) => { const el = document.createElement("div"); el.className = "call"; const a = document.createElement("span"); a.className = "t"; a.textContent = t; const b = document.createElement("span"); b.className = "d " + cls; b.textContent = d; const c = document.createElement("span"); c.className = "s"; c.textContent = s; el.append(a, b, c); box.append(el); };
@@ -563,6 +683,31 @@ function drawChart(px){
       o = c;
     }
     g.globalAlpha = 1; g.setLineDash([]); g.lineWidth = 1;
+  }
+  // signal markers: filled = worked, hollow = didn't, faint = still playing out
+  if (model.signal) {
+    const byT = new Map(model.signal.marks.map(m => [m.t, m]));
+    show.forEach((b, i) => {
+      const m = byT.get(b.t); if (!m) return;
+      const col = m.dir > 0 ? up : down, cx = x(i), sz = Math.max(4, Math.min(7, sw * 0.6));
+      const yy = m.dir > 0 ? y(b.l) + sz + 4 : y(b.h) - sz - 4;
+      g.beginPath();
+      if (m.dir > 0) { g.moveTo(cx, yy - sz); g.lineTo(cx - sz, yy + sz * 0.7); g.lineTo(cx + sz, yy + sz * 0.7); }
+      else { g.moveTo(cx, yy + sz); g.lineTo(cx - sz, yy - sz * 0.7); g.lineTo(cx + sz, yy - sz * 0.7); }
+      g.closePath();
+      g.globalAlpha = m.ret == null ? 0.45 : 1;
+      if (m.ret != null && m.ret > FEE) { g.fillStyle = col; g.fill(); } else { g.strokeStyle = col; g.lineWidth = 1.5; g.stroke(); g.lineWidth = 1; }
+      g.globalAlpha = 1;
+    });
+    const lab = model.signal.live;
+    if (lab) {
+      const lc0 = show[show.length - 1], cx = x(show.length - 1);
+      g.font = `600 12px ${cssv("--f-body")}`; g.textBaseline = "bottom";
+      g.fillStyle = lab === "BUY" ? up : lab === "SELL" ? down : muted;
+      const tw = g.measureText(lab).width;
+      g.fillText(lab, Math.min(cx - tw / 2, W - R - tw - 2), Math.max(T + 12, y(lc0.h) - 16));
+      g.font = `11px ${cssv("--f-num")}`;
+    }
   }
   // price line + tag
   g.strokeStyle = accent; g.setLineDash([3, 3]); g.beginPath(); g.moveTo(L, y(px)); g.lineTo(W - R, y(px)); g.stroke(); g.setLineDash([]);
