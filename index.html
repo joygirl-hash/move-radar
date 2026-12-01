@@ -169,7 +169,7 @@ details p,details li{max-width:72ch;color:var(--muted)}
       <thead><tr><th>Setup</th><th>What triggers it</th><th>Times, last ~15 h</th><th>Right</th><th>Avg move after fees</th><th>Allowed to signal?</th></tr></thead>
       <tbody id="sigBody"><tr><td colspan="6" class="empty">Appears once data has loaded.</td></tr></tbody>
     </table></div>
-    <p class="small muted" style="margin:0">A setup only turns into BUY or SELL after it has proven itself on this coin's recent candles: right clearly more than half the time, and making more than your fees on average. Otherwise it shows WAIT, even when the setup is active. Arrows on the chart mark where each setup fired. Filled arrows worked, hollow ones didn't.</p>
+    <p class="small muted" style="margin:0">A setup only turns into BUY or SELL after it has proven itself on this coin's recent candles: right clearly more than half the time (even at the low end of its 95% confidence range), and with an average move of more than twice your fees, which leaves room for slippage. Otherwise it shows WAIT, even when the setup is active. Arrows on the chart mark where each setup fired. Filled arrows worked, hollow ones didn't.</p>
   </section>
 
   <section class="card" id="tpslCard">
@@ -410,6 +410,17 @@ function ridge(X, y, lam){
   return solve(A, b);
 }
 const dot = (w, x) => w.reduce((s, wi, i) => s + wi * x[i], 0);
+function auc(p, y){ // probability a random up-move got a higher score than a random down-move
+  const o = p.map((v, i) => [v, y[i]]).sort((a, b) => a[0] - b[0]);
+  let pos = 0, neg = 0, rk = 0;
+  for (let i = 0; i < o.length; i++) if (o[i][1]) { pos++; rk += i + 1; } else neg++;
+  return pos && neg ? (rk - pos * (pos + 1) / 2) / (pos * neg) : NaN;
+}
+function wilson(p, n){ // 95% Wilson interval for a hit rate
+  if (!n) return [NaN, NaN];
+  const z = 1.96, d = 1 + z * z / n, c = p + z * z / (2 * n), m = z * Math.sqrt(p * (1 - p) / n + z * z / (4 * n * n));
+  return [(c - m) / d, (c + m) / d];
+}
 
 function analyze(B){
   const n = B.length;
@@ -425,18 +436,65 @@ function analyze(B){
   const hasFlow = B.every(b => isFinite(b.tb));
   const fl = B.map(b => (hasFlow && b.v > 0) ? 2 * b.tb / b.v - 1 : 0);
   const cfl = cum(fl), cv = cum(B.map(b => b.v)), cpv = cum(B.map(b => b.v * (b.h + b.l + b.c) / 3));
-  // per-minute variance forecast at each bar
-  const V = new Float64Array(n); let e = 0;
+  // ---- clock seasonality, learned on the older 70% only: minute inside the quarter hour ----
+  const START = 300, nTrain = Math.floor(n * 0.7);
+  const MIN = 60000;
+  const hourOf = (t) => Math.floor(t / 3600000) % 24, qhOf = (t) => Math.floor(t / MIN) % 15;
+  const fh = new Float64Array(24).fill(1), fq = new Float64Array(15).fill(1);
+  {
+    let tot = 0, cnt = 0; const sh = new Float64Array(24), ch = new Float64Array(24), sq = new Float64Array(15), cq = new Float64Array(15);
+    for (let i = 1; i < nTrain; i++) { const a = Math.abs(r[i]); tot += a; cnt++; sh[hourOf(B[i].t)] += a; ch[hourOf(B[i].t)]++; sq[qhOf(B[i].t)] += a; cq[qhOf(B[i].t)]++; }
+    const m = tot / Math.max(1, cnt), K = 60; // shrink thin buckets toward 1
+    if (m > 0) {
+      // hour-of-day is left at 1: two days of candles are too few to learn it without fitting noise
+      for (let k = 0; k < 15; k++) fq[k] = Math.pow((sq[k] + K * m) / (cq[k] + K) / m, 2);
+    }
+  }
+  const season = (t) => fh[hourOf(t)] * fq[qhOf(t)];
+  const seasFwd = (i, h) => { let s = 0; for (let k = 1; k <= h; k++) s += season(B[i].t + k * MIN); return s / h; };
+  // ---- volatility: old fixed blend vs HAR-RV with fitted weights; the better one on the training data wins ----
+  const gk = B.map(b => (b.h > 0 && b.l > 0 && b.o > 0) ? Math.max(0, 0.5 * Math.pow(Math.log(b.h / b.l), 2) - (2 * Math.LN2 - 1) * Math.pow(Math.log(b.c / b.o), 2)) : 0);
+  const cgk = cum(gk);
+  const Vb = new Float64Array(n), EW = new Float64Array(n); let e = 0;
   { let s = 0; for (let i = 1; i <= 60; i++) s += r2[i]; e = s / 60; }
   const rv30 = new Float64Array(n);
   for (let i = 1; i < n; i++) {
-    e = 0.96 * e + 0.04 * r2[i];
-    const v = 0.4 * e + 0.35 * mean(cpk, i, 15) + 0.25 * mean(cr2, i, 240);
-    V[i] = Math.max(v, 1e-14);
+    e = 0.96 * e + 0.04 * r2[i]; EW[i] = e;
+    Vb[i] = Math.max(0.4 * e + 0.35 * mean(cpk, i, 15) + 0.25 * mean(cr2, i, 240), 1e-14);
     rv30[i] = Math.sqrt(mean(cr2, i, 30));
   }
-  const START = 300, nTrain = Math.floor(n * 0.7);
-  const res = { n, hasFlow, horizons: {} };
+  const HH = 5, fl0 = Math.max(1e-14, mean(cr2, nTrain - 1, nTrain) * 0.05);
+  const lg = (x) => Math.log(x + fl0);
+  // fitted relative to the 4-hour level, so the model has no fixed "normal" level and adapts when a whole day turns busier or calmer
+  const base = (i) => lg(mean(cr2, i, 240));
+  const harX = (i) => { const L = base(i); return [1, lg(mean(cr2, i, 5)) - L, lg(mean(cr2, i, 60)) - L, lg(mean(cgk, i, 15)) - L, lg(EW[i]) - L, Math.log(seasFwd(i, HH))]; };
+  const futRV = (i) => (cr2[i + HH + 1] - cr2[i + 1]) / HH;
+  let Vh = null, volModel = "blend", volGain = NaN;
+  {
+    const X = [], Y = [];
+    for (let i = START; i + HH < nTrain; i++) { X.push(harX(i)); Y.push(lg(futRV(i)) - base(i)); }
+    if (X.length > 200) {
+      const w = ridge(X, Y, 1e-3 * X.length);
+      let sm = 0; for (let k = 0; k < X.length; k++) sm += Math.exp(Y[k] - dot(w, X[k]));
+      sm /= X.length;
+      Vh = new Float64Array(n);
+      for (let i = 1; i < n; i++) Vh[i] = i >= START ? Math.max(Math.exp(dot(w, harX(i)) + base(i)) * sm - fl0, 1e-14) : Vb[i];
+      // QLIKE loss on the training window decides which model is used
+      let qb = 0, qh = 0, m = 0;
+      for (let i = START; i + HH < nTrain; i++) { const y = futRV(i); qb += Math.log(Vb[i]) + y / Vb[i]; qh += Math.log(Vh[i]) + y / Vh[i]; m++; }
+      if (qh < qb) volModel = "har";
+    }
+  }
+  const V = volModel === "har" ? Vh : Vb;
+  // out-of-sample check on the unseen 30%: standardized QLIKE loss (0 = perfect), HAR vs old blend
+  if (Vh) {
+    const ql = (VV) => { let s = 0, m = 0; for (let i = nTrain; i + HH < n; i++) { const x = (futRV(i) + fl0) / (VV[i] + fl0); s += x - Math.log(x) - 1; m++; } return s / m; };
+    volGain = 1 - ql(Vh) / ql(Vb);
+  }
+  const res = { n, hasFlow, horizons: {}, volModel, volGain };
+  res.seasonNext = seasFwd(n - 1, 5);
+  const nextQH = (() => { const t = B[n - 1].t; for (let k = 1; k <= 15; k++) if (qhOf(t + k * MIN) === 0) return k; return 15; })();
+  res.nextQH = nextQH;
   const feat = (i) => {
     const s = Math.sqrt(V[i]);
     const vw = (cv[i + 1] - cv[Math.max(0, i - 59)]) > 0 ? (cpv[i + 1] - cpv[Math.max(0, i - 59)]) / (cv[i + 1] - cv[Math.max(0, i - 59)]) : c[i];
@@ -449,41 +507,49 @@ function analyze(B){
       (cfl[i + 1] - cfl[i - 4]) / 5,
       cl((lc[i] - Math.log(vw)) / (s * Math.sqrt(30)))];
   };
+  // expanding walk-forward: the newest 30% is split into 3 blocks; each block is graded by a model
+  // trained only on candles that finished before it (outcome windows purged so nothing overlaps)
+  const FOLDS = 3, fStart = [];
+  for (let k = 0; k < FOLDS; k++) fStart.push(nTrain + Math.floor((n - nTrain) * k / FOLDS));
+  fStart.push(n);
   for (const h of [1, 5, 15, 60]) {
-    // range calibration: empirical quantiles of |z| on train
     const zTr = [], zTe = [];
-    const Xtr = [], ytr = [], Xte = [], yte = [], Xall = [], yall = [];
+    const idx = [], X = [], Yz = [];
     for (let i = START; i < n - h; i++) {
-      const s = Math.sqrt(V[i] * h);
-      const z = (lc[i + h] - lc[i]) / s;
-      const x = feat(i), y = Math.max(-5, Math.min(5, z));
-      if (i + h < nTrain) { zTr.push(Math.abs(z)); Xtr.push(x); ytr.push(y); }
-      else if (i >= nTrain) { zTe.push(Math.abs(z)); Xte.push(x); yte.push(y); }
-      Xall.push(x); yall.push(y);
+      const z = (lc[i + h] - lc[i]) / Math.sqrt(V[i] * h);
+      idx.push(i); X.push(feat(i)); Yz.push(Math.max(-5, Math.min(5, z)));
+      if (i + h < nTrain) zTr.push(Math.abs(z)); else if (i >= nTrain) zTe.push(Math.abs(z));
     }
     const q68 = quantile(zTr, 0.6827), q95 = quantile(zTr, 0.95);
     const cov68 = zTe.filter(z => z <= q68).length / zTe.length;
     const cov95 = zTe.filter(z => z <= q95).length / zTe.length;
-    // lean model, walk-forward test
-    const lam = 0.02 * Xtr.length;
-    const w = ridge(Xtr, ytr, lam);
-    const pTr = Xtr.map(x => dot(w, x));
-    const thr = quantile(pTr.map(Math.abs), 0.75);
-    let hit = 0, tot = 0, sHit = 0, sTot = 0, upDays = 0, nz = 0;
-    for (let k = 0; k < Xte.length; k++) {
-      const y = yte[k]; if (y === 0) continue;
-      nz++; if (y > 0) upDays++;
-      const p = dot(w, Xte[k]); if (p === 0) continue;
-      const ok = (p > 0) === (y > 0);
-      tot++; if (ok) hit++;
-      if (Math.abs(p) >= thr) { sTot++; if (ok) sHit++; }
+    let hit = 0, tot = 0, sHit = 0, sTot = 0, sRet = 0, upDays = 0, nz = 0;
+    const pa = [], ya = [], fw = [];
+    for (let k = 0; k < FOLDS; k++) {
+      const a = fStart[k], b = fStart[k + 1];
+      const Xt = [], yt = [];
+      for (let j = 0; j < idx.length; j++) if (idx[j] + h < a) { Xt.push(X[j]); yt.push(Yz[j]); }
+      const w = ridge(Xt, yt, 0.02 * Xt.length);
+      const thr = quantile(Xt.map(x => Math.abs(dot(w, x))), 0.75);
+      fw.push({ a, b, w, thr });
+      for (let j = 0; j < idx.length; j++) {
+        const i = idx[j]; if (i < a || i >= b) continue;
+        const y = Yz[j]; if (y === 0) continue;
+        nz++; if (y > 0) upDays++;
+        const p = dot(w, X[j]); if (p === 0) continue;
+        pa.push(p); ya.push(y > 0 ? 1 : 0);
+        const ok = (p > 0) === (y > 0);
+        tot++; if (ok) hit++;
+        if (Math.abs(p) >= thr) { sTot++; if (ok) sHit++; sRet += Math.sign(p) * (lc[i + h] - lc[i]); }
+      }
     }
-    if (h === 5) { res._w5 = w; res._thr5 = thr; }
+    if (h === 5) res._folds5 = fw;
     // live model refit on everything
-    const wAll = ridge(Xall, yall, 0.02 * Xall.length);
-    const thrAll = quantile(Xall.map(x => Math.abs(dot(wAll, x))), 0.75);
+    const wAll = ridge(X, Yz, 0.02 * X.length);
+    const thrAll = quantile(X.map(x => Math.abs(dot(wAll, x))), 0.75);
     const xNow = feat(n - 1);
     res.horizons[h] = { q68, q95, cov68, cov95, nTest: zTe.length, hit: hit / tot, tot, sHit: sTot ? sHit / sTot : NaN, sTot,
+      sAvg: sTot ? sRet / sTot : NaN, auc: auc(pa, ya),
       baseUp: nz ? Math.max(upDays, nz - upDays) / nz : NaN, pred: dot(wAll, xNow), thr: thrAll };
   }
   res.Vnow = V[n - 1];
@@ -495,8 +561,9 @@ function analyze(B){
     let prev = 0;
     for (let i = Math.max(nTrain, START); i < n; i++) {
       const x = feat(i);
-      const p = dot(res._w5, x);
-      const dl = Math.abs(p) >= res._thr5 && p !== 0 ? Math.sign(p) : 0;
+      const F = res._folds5.find(f => i >= f.a && i < f.b) || res._folds5[res._folds5.length - 1];
+      const p = dot(F.w, x);
+      const dl = Math.abs(p) >= F.thr && p !== 0 ? Math.sign(p) : 0;
       const ds = x[6] <= -1.5 ? 1 : x[6] >= 1.5 ? -1 : 0;
       const done = i + SH < n;
       const ret = done ? (lc[i + SH] - lc[i]) : null;
@@ -554,7 +621,7 @@ function dec(p){ return p >= 1000 ? 2 : p >= 100 ? 3 : p >= 1 ? 4 : p >= 0.01 ? 
 const fp = (p) => p.toLocaleString(undefined, { minimumFractionDigits: dec(p), maximumFractionDigits: dec(p) });
 const pct = (x, d = 2) => (x * 100).toFixed(d) + "%";
 const sgnPct = (x, d = 2) => (x >= 0 ? "+" : "") + (x * 100).toFixed(d) + "%";
-function ciTxt(p, n){ if (!n) return ""; const m = 1.96 * Math.sqrt(p * (1 - p) / n); return `±${(m * 100).toFixed(1)}`; }
+function ciTxt(p, n){ if (!n) return ""; const [lo, hi] = wilson(p, n); return `(${(lo * 100).toFixed(1)}–${(hi * 100).toFixed(1)})`; }
 
 /* ---------- render ---------- */
 function renderAll(){
@@ -575,7 +642,9 @@ function renderAll(){
   else { lab = "Normal"; cls = "normal"; txt = "Movement is in its usual range for this coin."; }
   pill.textContent = `${lab} · ${Math.round(rp * 100)}th percentile`; pill.className = "pill " + cls;
   $("regimeBar").style.width = Math.max(2, rp * 100) + "%";
-  $("regimeText").textContent = txt + " Ranked against the last two days.";
+  const sn = M.seasonNext, clock = sn > 1.15 ? ` The clock says the next 5 minutes are usually ${sn.toFixed(1)}× as active as average.` : sn < 0.85 ? ` The clock says the next 5 minutes are usually quieter than average (${sn.toFixed(1)}×).` : "";
+  const qh = M.nextQH <= 2 ? ` Quarter-hour mark in ${M.nextQH} min: bots often trade in a burst then.` : "";
+  $("regimeText").textContent = txt + " Ranked against the last two days." + clock + qh;
   // ranges
   for (const h of [1, 5, 60]) {
     const H = M.horizons[h], s = Math.sqrt(M.Vnow * h);
@@ -595,7 +664,7 @@ function renderAll(){
   $("needle").style.left = (50 + clamp * 25) + "%";
   $("leanZone").style.left = "25%"; $("leanZone").style.right = "25%";
   const lp = $("leanPill");
-  const proven = isFinite(L.sHit) && L.sTot >= 30 && (L.sHit - 1.96 * Math.sqrt(L.sHit * (1 - L.sHit) / L.sTot)) > 0.5;
+  const proven = isFinite(L.sHit) && L.sTot >= 30 && wilson(L.sHit, L.sTot)[0] > 0.5 && L.sAvg > 2 * FEE;
   if (Math.abs(score) < 1) { lp.textContent = "No clear lean"; lp.className = "pill flat"; }
   else {
     const up = score > 0;
@@ -635,9 +704,9 @@ const SETUPS = {
 };
 function setupVerdict(st){
   if (st.n < 30) return { ok: false, why: "Not enough history yet" };
-  const p = st.win / st.n, lo = p - 1.96 * Math.sqrt(p * (1 - p) / st.n), avg = st.sum / st.n - FEE;
+  const p = st.win / st.n, lo = wilson(p, st.n)[0], gross = st.sum / st.n;
   if (lo <= 0.5) return { ok: false, why: "Not clearly better than a coin flip" };
-  if (avg <= 0) return { ok: false, why: "Right often, but fees eat the gain" };
+  if (gross <= 2 * FEE) return { ok: false, why: "Right often, but the average move doesn't clear 2× fees" };
   return { ok: true, why: "Yes" };
 }
 let SIDE = 0;
@@ -801,7 +870,7 @@ function renderCalls(px){
 function verdictCell(ok, meh){ const td = document.createElement("td"); const s = document.createElement("span"); s.className = "verdict " + (ok ? "good" : meh ? "meh" : "bad"); s.textContent = ok ? "On target" : meh ? "Close" : "Off"; td.append(s); return td; }
 function renderBacktest(){
   const M = model, tb = $("btBody"); tb.innerHTML = "";
-  $("btIntro").textContent = `Tuned on the older 70% of the loaded candles, graded only on the newest ${M.testHours.toFixed(1)} hours it never saw. Re-graded every minute.`;
+  $("btIntro").textContent = `Graded walk-forward on the newest ${M.testHours.toFixed(1)} hours, in 3 blocks. Each block is graded by a model trained only on candles before it. Ranges in brackets are 95% confidence intervals. Re-graded every minute.`;
   const row = (name, target, actual, cell) => { const tr = document.createElement("tr"); const a = document.createElement("td"); a.textContent = name; const b = document.createElement("td"); b.className = "n"; b.textContent = target; const c = document.createElement("td"); c.className = "n"; c.textContent = actual; tr.append(a, b, c, cell); tb.append(tr); };
   for (const h of [1, 5, 60]) {
     const H = M.horizons[h];
@@ -810,11 +879,14 @@ function renderBacktest(){
   }
   for (const h of [1, 5, 60]) {
     const H = M.horizons[h];
-    const lo = H.sHit - 1.96 * Math.sqrt(H.sHit * (1 - H.sHit) / H.sTot);
-    row(`${h}-min direction, all leans`, "> 50%", `${pct(H.hit, 1)} ${ciTxt(H.hit, H.tot)}`, verdictCell(H.hit - 1.96 * Math.sqrt(H.hit * (1 - H.hit) / H.tot) > 0.5, H.hit > 0.5));
+    const lo = wilson(H.sHit, H.sTot)[0];
+    row(`${h}-min direction, all leans`, "> 50%", `${pct(H.hit, 1)} ${ciTxt(H.hit, H.tot)}`, verdictCell(wilson(H.hit, H.tot)[0] > 0.5, H.hit > 0.5));
     row(`${h}-min direction, strong leans only`, "> 50%", isFinite(H.sHit) ? `${pct(H.sHit, 1)} ${ciTxt(H.sHit, H.sTot)}` : "—", verdictCell(lo > 0.5, H.sHit > 0.5));
   }
   const H5 = M.horizons[5];
+  row("5-min lean ranking skill (AUC, 0.50 = coin flip)", "> 0.55", isFinite(H5.auc) ? H5.auc.toFixed(3) : "—", verdictCell(H5.auc > 0.55, H5.auc > 0.52));
+  row("5-min strong leans, average after fees", "> 0", isFinite(H5.sAvg) ? `${sgnPct(H5.sAvg - FEE, 3)} (${H5.sTot} times)` : "—", verdictCell(H5.sAvg > 2 * FEE, H5.sAvg > FEE));
+  row("Range model in use", "—", M.volModel === "har" ? `HAR-RV${isFinite(M.volGain) ? `, ${Math.abs(M.volGain * 100).toFixed(1)}% ${M.volGain >= 0 ? "less" : "more"} error` : ""}` : "Old blend", (() => { const td = document.createElement("td"); td.className = "muted"; td.textContent = "vs old model, unseen candles"; return td; })());
   row("Coin flip baseline (always guess the more common side)", "—", isFinite(H5.baseUp) ? pct(H5.baseUp, 1) : "—", (() => { const td = document.createElement("td"); td.className = "muted"; td.textContent = "Reference"; return td; })());
 }
 
