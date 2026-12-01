@@ -268,8 +268,13 @@ details p,details li{max-width:72ch;color:var(--muted)}
       </div>
       <span class="small muted">Candles</span>
       <div class="seg" role="group" aria-label="Candle size">
-        <button type="button" data-cs="1" aria-pressed="true">1 min</button>
-        <button type="button" data-cs="5" aria-pressed="false">5 min</button>
+        <button type="button" data-cs="1" aria-pressed="true">1m</button>
+        <button type="button" data-cs="2" aria-pressed="false">2m</button>
+        <button type="button" data-cs="5" aria-pressed="false">5m</button>
+        <button type="button" data-cs="10" aria-pressed="false">10m</button>
+        <button type="button" data-cs="15" aria-pressed="false">15m</button>
+        <button type="button" data-cs="30" aria-pressed="false">30m</button>
+        <button type="button" data-cs="60" aria-pressed="false">1h</button>
       </div>
       <span class="zoom">
         <button type="button" class="ghost zb" id="zoomOut" aria-label="Zoom out, show more candles">−</button>
@@ -280,7 +285,7 @@ details p,details li{max-width:72ch;color:var(--muted)}
       </div>
     </div>
     <div class="canvasbox"><canvas id="chart" aria-label="Candlestick chart with projected candles and a forecast cone"></canvas></div>
-    <span class="small muted">Outlined candles to the right of the live candle are projections. Green or red means the model leans that way, grey means a toss-up. Wicks show the likely move per candle. Dark band: likely range (2 in 3). Light band: wide range (19 in 20). Use − and + or the slider (or scroll on the chart) to show more or fewer past candles. Switch Candles to 5 min to look further back. Times in your local time.</span>
+    <span class="small muted">Outlined candles to the right of the live candle are projections. Green or red means the model leans that way, grey means a toss-up. Wicks show the likely move per candle. Dark band: likely range (2 in 3). Light band: wide range (19 in 20). Use − and + or the slider (or scroll on the chart) to show more or fewer past candles. Pick a bigger candle size (2m to 1h) to look further back. BUY and SELL arrows show on every candle size: filled arrows made money after fees, hollow ones didn't, faded ones are still playing out. Times in your local time.</span>
   </section>
 
   <section class="grid2b">
@@ -834,7 +839,7 @@ function renderContext(px){
 function cssv(n){ return getComputedStyle(document.documentElement).getPropertyValue(n).trim(); }
 let HZ = 5, CS = 1, ZOOM = 150;
 try { const zz = +localStorage.getItem("radar.zoom"); if (zz >= 20 && zz <= 600) ZOOM = zz; } catch (e) {}
-try { const z = +localStorage.getItem("radar.hz"); if ([1, 5, 15, 60].includes(z)) HZ = z; const c = +localStorage.getItem("radar.cs"); if ([1, 5].includes(c)) CS = c; } catch (e) {}
+try { const z = +localStorage.getItem("radar.hz"); if ([1, 5, 15, 60].includes(z)) HZ = z; const c = +localStorage.getItem("radar.cs"); if ([1, 2, 5, 10, 15, 30, 60].includes(c)) CS = c; } catch (e) {}
 function syncSeg(){
   document.querySelectorAll(".seg button[data-hz]").forEach(b => b.setAttribute("aria-pressed", String(+b.dataset.hz === HZ)));
   document.querySelectorAll(".seg button[data-cs]").forEach(b => b.setAttribute("aria-pressed", String(+b.dataset.cs === CS)));
@@ -853,10 +858,10 @@ $("zoomOut").addEventListener("click", () => setZoom(ZOOM * 1.4));
 $("zoomIn").addEventListener("click", () => setZoom(ZOOM / 1.4));
 $("chart").addEventListener("wheel", e => { e.preventDefault(); setZoom(ZOOM * (e.deltaY > 0 ? 1.15 : 1 / 1.15)); }, { passive: false });
 document.querySelectorAll(".seg button[data-hz]").forEach(b => b.addEventListener("click", () => {
-  HZ = +b.dataset.hz; if (HZ <= 5) CS = 1; syncSeg(); try { localStorage.setItem("radar.hz", String(HZ)); localStorage.setItem("radar.cs", String(CS)); } catch (e) {} redraw();
+  HZ = +b.dataset.hz; syncSeg(); try { localStorage.setItem("radar.hz", String(HZ)); localStorage.setItem("radar.cs", String(CS)); } catch (e) {} redraw();
 }));
 document.querySelectorAll(".seg button[data-cs]").forEach(b => b.addEventListener("click", () => {
-  CS = +b.dataset.cs; if (CS === 5 && HZ < 15) HZ = 15; syncSeg(); try { localStorage.setItem("radar.hz", String(HZ)); localStorage.setItem("radar.cs", String(CS)); } catch (e) {} redraw();
+  CS = +b.dataset.cs; syncSeg(); try { localStorage.setItem("radar.hz", String(HZ)); localStorage.setItem("radar.cs", String(CS)); } catch (e) {} redraw();
 }));
 function aggregate(src, step){
   const out = [];
@@ -873,20 +878,21 @@ function drawChart(px){
   cv.width = W * dpr; cv.height = Hh * dpr;
   const g = cv.getContext("2d"); g.setTransform(dpr, 0, 0, dpr, 0, 0); g.clearRect(0, 0, W, Hh);
   if (!model || !bars.length) return;
-  const step = CS === 5 && HZ >= 15 ? 5 : 1;      // minutes per candle
-  const fut = HZ / step;                           // projected candles
+  const step = CS;                                 // minutes per candle
+  const fut = Math.max(1, Math.round(HZ / step));  // projected candles
+  const mpc = HZ / fut;                            // minutes per projected candle
   const histN = Math.min(ZOOM, Math.floor(bars.length / step) - 2);
   const src = bars.slice(-(histN * step + step)).concat(live ? [live] : []);
   let show = step === 1 ? src.slice(-(histN + (live ? 1 : 0))) : aggregate(src, step).slice(-histN - 1);
   if (!show.length) return;
   const H = model.horizons[HZ] || model.horizons[5], H1 = model.horizons[1];
   const vNow = model.Vnow;
-  const cone = []; for (let k = 0; k <= fut; k++) { const s = Math.sqrt(vNow * Math.max(k * step, 0.0001)); cone.push({ a68: H.q68 * s, a95: H.q95 * s }); }
+  const cone = []; for (let k = 0; k <= fut; k++) { const s = Math.sqrt(vNow * Math.max(k * mpc, 0.0001)); cone.push({ a68: H.q68 * s, a95: H.q95 * s }); }
   // projected path
   const sc = H.pred / (H.thr || 1);
   const totalDrift = Math.abs(sc) >= 1 ? H.pred * Math.sqrt(vNow * HZ) : 0;
   const driftPer = totalDrift / fut;
-  const wick = H1.q68 * Math.sqrt(vNow * step) * 0.8;
+  const wick = H1.q68 * Math.sqrt(vNow * mpc) * 0.8;
   const proj = []; { let o = px; for (let k = 1; k <= fut; k++) { const c = o * Math.exp(driftPer); proj.push({ o, c, h: Math.max(o, c) * Math.exp(wick), l: Math.min(o, c) * Math.exp(-wick) }); o = c; } }
   let lo = Math.min(...show.map(b => b.l), ...proj.map(p => p.l), px * Math.exp(-cone[fut].a95));
   let hi = Math.max(...show.map(b => b.h), ...proj.map(p => p.h), px * Math.exp(cone[fut].a95));
@@ -934,20 +940,29 @@ function drawChart(px){
     g.globalAlpha = fade; g.lineWidth = pbw > 8 ? 2 : 1; g.setLineDash(pbw > 8 ? [4, 3] : []); g.strokeRect(cx - pbw / 2, top, pbw, hgt); g.setLineDash([]);
   });
   g.globalAlpha = 1; g.lineWidth = 1;
-  // signal markers (1-minute view only)
-  if (model.signal && step === 1) {
-    const byT = new Map(model.signal.marks.map(m => [m.t, m]));
+  // signal markers on every candle size: each candle shows the latest arrow that fired inside it
+  if (model.signal) {
+    const byT = new Map();
+    for (const m of model.signal.marks) byT.set(Math.floor(m.t / (step * 60000)) * step * 60000, m);
+    let prevDir = 0;
     show.forEach((b, i) => {
       const m = byT.get(b.t); if (!m) return;
-      if (sw < 3) return;
-      const col = m.dir > 0 ? up : down, cx = x(i), sz = Math.max(3, Math.min(9, sw * 0.5));
-      const yy = m.dir > 0 ? y(b.l) + sz + 6 : y(b.h) - sz - 6;
+      if (step > 1 && m.dir === prevDir) return;   // on bigger candles, only show when the call changes side
+      prevDir = m.dir;
+      const col = m.dir > 0 ? up : down, cx = x(i), sz = Math.max(8, Math.min(16, sw * 0.6));
+      const gap = 8;
+      const yy = m.dir > 0 ? y(b.l) + gap + sz : y(b.h) - gap - sz;
       g.beginPath();
-      if (m.dir > 0) { g.moveTo(cx, yy - sz); g.lineTo(cx - sz, yy + sz * 0.7); g.lineTo(cx + sz, yy + sz * 0.7); }
-      else { g.moveTo(cx, yy + sz); g.lineTo(cx - sz, yy - sz * 0.7); g.lineTo(cx + sz, yy - sz * 0.7); }
+      if (m.dir > 0) { g.moveTo(cx, yy - sz); g.lineTo(cx - sz, yy + sz * 0.8); g.lineTo(cx + sz, yy + sz * 0.8); }
+      else { g.moveTo(cx, yy + sz); g.lineTo(cx - sz, yy - sz * 0.8); g.lineTo(cx + sz, yy - sz * 0.8); }
       g.closePath();
-      g.globalAlpha = m.ret == null ? 0.45 : 1;
-      if (m.ret != null && m.ret > FEE) { g.fillStyle = col; g.fill(); } else { g.strokeStyle = col; g.lineWidth = 1.5; g.stroke(); g.lineWidth = 1; }
+      const won = m.ret != null && m.ret > FEE;
+      g.globalAlpha = m.ret == null ? 0.55 : 1;
+      if (won) { g.fillStyle = col; g.fill(); } else { g.fillStyle = cssv("--panel"); g.fill(); g.strokeStyle = col; g.lineWidth = 2.5; g.stroke(); g.lineWidth = 1; }
+      g.font = `700 11px ${cssv("--f-body")}`; g.textAlign = "center"; g.fillStyle = col;
+      g.textBaseline = m.dir > 0 ? "top" : "bottom";
+      if (sw >= 12) g.fillText(m.dir > 0 ? "BUY" : "SELL", cx, m.dir > 0 ? yy + sz * 0.8 + 3 : yy - sz * 0.8 - 3);
+      g.textAlign = "start";
       g.globalAlpha = 1;
     });
   }
@@ -955,10 +970,10 @@ function drawChart(px){
   const lab = model.signal && model.signal.live;
   if (lab) {
     const b = show[show.length - 1];
-    g.font = `700 14px ${cssv("--f-body")}`; g.textBaseline = "bottom";
+    g.font = `800 20px ${cssv("--f-body")}`; g.textBaseline = "bottom";
     g.fillStyle = lab === "BUY" ? up : lab === "SELL" ? down : muted;
     const tw = g.measureText(lab).width;
-    g.fillText(lab, Math.max(L, x0 - tw / 2), Math.max(T + 4, y(b.h) - 10));
+    g.fillText(lab, Math.max(L, x0 - tw / 2), Math.max(T + 18, y(b.h) - 38));
   }
   // take-profit / stop-loss lines for the chosen side
   if (LQ) {
@@ -970,11 +985,13 @@ function drawChart(px){
     }
     g.font = `600 11px ${cssv("--f-body")}`; g.textBaseline = "middle";
     const lines = [[LQ.tpP, up, "TP " + fp(LQ.tpP)], [TR.entry, accent, (TR.side > 0 ? "BUY " : "SELL ") + fp(TR.entry)], [LQ.slP, down, "SL " + fp(LQ.slP)]];
-    for (const [val, col, txt] of lines) {
-      const yy = y(val);
-      g.strokeStyle = col; g.lineWidth = 1.5; g.setLineDash(col === accent ? [2, 3] : [6, 4]); g.beginPath(); g.moveTo(xs, yy); g.lineTo(W - R, yy); g.stroke(); g.setLineDash([]);
-      const tw = g.measureText(txt).width + 10, lx = Math.max(L, xs - tw - 4);
-      g.fillStyle = col; g.fillRect(lx, yy - 9, tw, 18); g.fillStyle = "#fff"; g.fillText(txt, lx + 5, yy);
+    // keep the three labels at least 20px apart so they never overlap
+    const lab3 = lines.map(([val, col, txt]) => ({ val, col, txt, yy: y(val), ly: y(val) })).sort((a, b) => a.yy - b.yy);
+    for (let k = 1; k < lab3.length; k++) if (lab3[k].ly - lab3[k - 1].ly < 20) lab3[k].ly = lab3[k - 1].ly + 20;
+    for (const it of lab3) {
+      g.strokeStyle = it.col; g.lineWidth = 1.5; g.setLineDash(it.col === accent ? [2, 3] : [6, 4]); g.beginPath(); g.moveTo(xs, it.yy); g.lineTo(W - R, it.yy); g.stroke(); g.setLineDash([]);
+      const tw = g.measureText(it.txt).width + 10, lx = Math.max(L, xs - tw - 4);
+      g.fillStyle = it.col; g.fillRect(lx, it.ly - 9, tw, 18); g.fillStyle = "#fff"; g.fillText(it.txt, lx + 5, it.ly);
     }
     // shade the trade zone
     g.globalAlpha = 0.07; g.fillStyle = up; g.fillRect(xs, Math.min(y(LQ.tpP), y(TR.entry)), W - R - xs, Math.abs(y(LQ.tpP) - y(TR.entry)));
