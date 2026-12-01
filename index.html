@@ -330,7 +330,7 @@ details p,details li{max-width:72ch;color:var(--muted)}
 const $ = id => document.getElementById(id);
 const SERVER = "host:claude_browser";
 const HIST_PAGES = 3;          // 3 x 1000 one-minute candles, about 50 hours
-const POLL_MS = 15000;
+const POLL_MS = 5000;
 const CTX_MS = 5 * 60000;
 let mcp = null, tabId = null, running = false, busy = false;
 let symbol = "BTCUSDT", source = "binance";
@@ -1139,7 +1139,7 @@ async function tick(){
     if (Date.now() - lastCtx > CTX_MS) await loadContext();
     failCount = 0;
     hideNotice();
-    setStatus(`Live · updated ${new Date().toLocaleTimeString()} · refreshes every 15 seconds`, "live");
+    setStatus(`Live · updated ${new Date().toLocaleTimeString()} · refreshes every 5 seconds`, "live");
     renderAll();
   } catch (e) {
     if (isStop(e)) { busy = false; return handleStop(e); }
