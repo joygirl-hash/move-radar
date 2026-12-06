@@ -153,7 +153,7 @@ details p,details li{max-width:72ch;color:var(--muted)}
 
   <section class="card sigcard" id="sigCard">
     <div class="sighead">
-      <h2>Trade signal on the live candle</h2>
+      <h2>Trade signal on the live candle <span class="muted small" id="sigCS"></span></h2>
       <label class="small muted" for="fee">Your trading fees
         <select id="fee">
           <option value="0.001">Futures, about 0.10% round trip</option>
@@ -178,7 +178,7 @@ details p,details li{max-width:72ch;color:var(--muted)}
 
   <section class="card" id="tpslCard">
     <div class="sighead">
-      <h2>Recommended take profit and stop loss</h2>
+      <h2>Recommended take profit and stop loss <span class="muted small" id="tpCS"></span></h2>
       <div class="seg" role="group" aria-label="Trade direction">
         <button type="button" data-side="0" aria-pressed="true">Latest arrow</button>
         <button type="button" data-side="1" aria-pressed="false">Long (buy)</button>
@@ -202,7 +202,7 @@ details p,details li{max-width:72ch;color:var(--muted)}
     <details>
       <summary class="small">See every combination tested</summary>
       <div class="tablewrap"><table id="tpGrid"></table></div>
-      <p class="small muted">Each cell is the average result per trade after fees. Rows are stop-loss distance, columns are take-profit distance, both in multiples of the likely 5-minute move. The best cell is highlighted.</p>
+      <p class="small muted">Each cell is the average result per trade after fees. Rows are stop-loss distance, columns are take-profit distance, both in multiples of the likely <span id="tpUnit">5-minute</span> move. The best cell is highlighted.</p>
     </details>
   </section>
 
@@ -516,7 +516,8 @@ function analyze(B){
   const FOLDS = 3, fStart = [];
   for (let k = 0; k < FOLDS; k++) fStart.push(nTrain + Math.floor((n - nTrain) * k / FOLDS));
   fStart.push(n);
-  for (const h of [1, 5, 15, 60]) {
+  res._folds = {};
+  for (const h of [1, 2, 5, 10, 15, 30, 60]) {
     const zTr = [], zTe = [];
     const idx = [], X = [], Yz = [];
     for (let i = START; i < n - h; i++) {
@@ -547,7 +548,7 @@ function analyze(B){
         if (Math.abs(p) >= thr) { sTot++; if (ok) sHit++; sRet += Math.sign(p) * (lc[i + h] - lc[i]); }
       }
     }
-    if (h === 5) res._folds5 = fw;
+    res._folds[h] = fw;
     // live model refit on everything
     const wAll = ridge(X, Yz, 0.02 * X.length);
     const thrAll = quantile(X.map(x => Math.abs(dot(wAll, x))), 0.75);
@@ -557,15 +558,18 @@ function analyze(B){
       baseUp: nz ? Math.max(upDays, nz - upDays) / nz : NaN, pred: dot(wAll, xNow), thr: thrAll };
   }
   res.Vnow = V[n - 1];
-  // ---- trade signals, graded walk-forward on the unseen newest 30% ----
-  {
-    const SH = 5;
+  // ---- trade signals and TP/SL, one set per candle size (horizon h = one candle of that size) ----
+  // built on demand and cached, graded walk-forward on the unseen newest 30%
+  const sigCache = {};
+  res.sigFor = (h) => {
+    if (sigCache[h]) return sigCache[h];
+    const SH = h, folds = res._folds[h];
     const stats = { lean: { n: 0, win: 0, sum: 0 }, stretch: { n: 0, win: 0, sum: 0 } };
     const marks = [];
     let prev = 0;
     for (let i = Math.max(nTrain, START); i < n; i++) {
       const x = feat(i);
-      const F = res._folds5.find(f => i >= f.a && i < f.b) || res._folds5[res._folds5.length - 1];
+      const F = folds.find(f => i >= f.a && i < f.b) || folds[folds.length - 1];
       const p = dot(F.w, x);
       const dl = Math.abs(p) >= F.thr && p !== 0 ? Math.sign(p) : 0;
       const ds = x[6] <= -1.5 ? 1 : x[6] >= 1.5 ? -1 : 0;
@@ -579,37 +583,35 @@ function analyze(B){
       if (dir && dir !== prev) marks.push({ t: B[i].t, dir, kind: dl ? "lean" : "stretch", ret: done ? ret * dir : null });
       prev = dir;
     }
-    const xNow = feat(n - 1);
-    const H5 = res.horizons[5];
-    // ---- take-profit / stop-loss study: first touch within 30 minutes, both directions ----
-    {
-      const q = res.horizons[5].q68, MAXH = 30, mults = [0.5, 1, 1.5, 2, 3];
-      const grid = {};
-      for (const tp of mults) for (const sl of mults) grid[tp + "|" + sl] = { n: 0, win: 0, loss: 0, sum: 0, held: 0 };
-      for (let i = START; i < n - MAXH; i += 3) {
-        const u = q * Math.sqrt(5 * V[i]), e = c[i];
-        for (const d of [1, -1]) for (const tp of mults) for (const sl of mults) {
-          const tpP = e * Math.exp(d * tp * u), slP = e * Math.exp(-d * sl * u);
-          let out = null, held = MAXH;
-          for (let j = i + 1; j <= i + MAXH; j++) {
-            const b = B[j];
-            if (d > 0 ? b.l <= slP : b.h >= slP) { out = -sl * u; held = j - i; break; }
-            if (d > 0 ? b.h >= tpP : b.l <= tpP) { out = tp * u; held = j - i; break; }
-          }
-          const g = grid[tp + "|" + sl]; g.n++; g.held += held;
-          if (out === null) out = d * (lc[i + MAXH] - lc[i]); else if (out > 0) g.win++; else g.loss++;
-          g.sum += out;
+    const xNow = feat(n - 1), Hh = res.horizons[h];
+    // take-profit / stop-loss study: first touch within 6 candles of this size, both directions
+    const q = Hh.q68, MAXH = Math.max(6, 6 * h), mults = [0.5, 1, 1.5, 2, 3], STEP = Math.max(3, Math.round(h / 4));
+    const grid = {};
+    for (const tp of mults) for (const sl of mults) grid[tp + "|" + sl] = { n: 0, win: 0, loss: 0, sum: 0, held: 0 };
+    for (let i = START; i < n - MAXH; i += STEP) {
+      const u = q * Math.sqrt(h * V[i]), e = c[i];
+      for (const d of [1, -1]) for (const tp of mults) for (const sl of mults) {
+        const tpP = e * Math.exp(d * tp * u), slP = e * Math.exp(-d * sl * u);
+        let out = null, held = MAXH;
+        for (let j = i + 1; j <= i + MAXH; j++) {
+          const b = B[j];
+          if (d > 0 ? b.l <= slP : b.h >= slP) { out = -sl * u; held = j - i; break; }
+          if (d > 0 ? b.h >= tpP : b.l <= tpP) { out = tp * u; held = j - i; break; }
         }
+        const g = grid[tp + "|" + sl]; g.n++; g.held += held;
+        if (out === null) out = d * (lc[i + MAXH] - lc[i]); else if (out > 0) g.win++; else g.loss++;
+        g.sum += out;
       }
-      res.tpsl = { grid, mults, MAXH, q };
     }
-    res.signal = {
-      stats, marks,
-      leanDir: Math.abs(H5.pred) >= H5.thr && H5.pred !== 0 ? Math.sign(H5.pred) : 0,
-      stretchDir: xNow[6] <= -1.5 ? 1 : xNow[6] >= 1.5 ? -1 : 0,
-      stretchZ: xNow[6]
-    };
-  }
+    return (sigCache[h] = {
+      h,
+      tpsl: { grid, mults, MAXH, q, h, STEP },
+      signal: { stats, marks, h,
+        leanDir: Math.abs(Hh.pred) >= Hh.thr && Hh.pred !== 0 ? Math.sign(Hh.pred) : 0,
+        stretchDir: xNow[6] <= -1.5 ? 1 : xNow[6] >= 1.5 ? -1 : 0,
+        stretchZ: xNow[6] }
+    });
+  };
   // regime percentile of current 30-min realized vol vs history
   const hist = []; for (let i = 60; i < n; i += 5) hist.push(rv30[i]);
   const cur = rv30[n - 1];
@@ -710,9 +712,11 @@ const SETUPS = {
   lean: { name: "Momentum and flow lean", trig: "The direction model's strongest 25% of readings" },
   stretch: { name: "Stretched from 1-hour average", trig: "Price far below (buy) or above (sell) the 1-hour volume-weighted average, betting on a snap back" }
 };
-function setupVerdict(st){
-  if (st.n < 30) return { ok: false, why: "Not enough history yet" };
-  const p = st.win / st.n, lo = wilson(p, st.n)[0], gross = st.sum / st.n;
+function setupVerdict(st, h = 1){
+  // trades held h minutes and fired every minute overlap, so they are not independent: count them as n / h
+  const nEff = st.n / Math.max(1, h);
+  if (nEff < 20) return { ok: false, why: "Not enough history yet for this candle size" };
+  const p = st.win / st.n, lo = wilson(p, nEff)[0], gross = st.sum / st.n;
   if (lo <= 0.5) return { ok: false, why: "Not clearly better than a coin flip" };
   if (gross <= 2 * FEE) return { ok: false, why: "Right often, but the average move doesn't clear 2× fees" };
   return { ok: true, why: "Yes" };
@@ -734,7 +738,7 @@ function bestTpsl(){
 }
 function tpslLevels(px, side){
   const b = bestTpsl(); if (!b) return null;
-  const u = model.tpsl.q * Math.sqrt(5 * model.Vnow);
+  const u = model.tpsl.q * Math.sqrt(model.tpsl.h * model.Vnow);
   return { ...b, u, tpP: px * Math.exp(side * b.tp * u), slP: px * Math.exp(-side * b.sl * u) };
 }
 // the most recent BUY/SELL arrow, its entry price and what happened since
@@ -789,11 +793,12 @@ function renderTpsl(px){
   const be = (L.sl * L.u + FEE) / ((L.tp + L.sl) * L.u);
   $("tpBE").textContent = pct(Math.min(1, be), 1);
   const avg = $("tpAvg"); avg.textContent = sgnPct(L.avg, 3); avg.style.color = L.avg > 0 ? "var(--up)" : "var(--down)";
-  $("tpHeld").textContent = `about ${Math.round(L.g.held / L.g.n)} minutes`;
+  $("tpHeld").textContent = `about ${durName(Math.max(1, Math.round(L.g.held / L.g.n)))}`;
   $("tpNote").textContent = (L.avg > 0
     ? "This pair made money on random entries after fees over the last ~2 days, which is rare. Still pair it with a setup you trust."
     : "Even the best pair loses a little on random entries once fees are paid, so use it with a setup you trust, not on its own. It is the pair that lost the least.")
-    + " Tested by entering at every 3rd candle over the last ~2 days, long and short, checking which level price touched first within 30 minutes. Distances scale with volatility.";
+    + ` Sized for ${CS === 60 ? "1-hour" : CS + "-minute"} candles. Tested by entering every ${model.tpsl.STEP} minutes over the last ~2 days, long and short, checking which level price touched first within ${durName(model.tpsl.MAXH)} (6 candles). Distances scale with volatility.`;
+  $("tpUnit").textContent = hzName(model.tpsl.h);
   const T = model.tpsl, tb = $("tpGrid"); tb.innerHTML = "";
   const hr = document.createElement("tr"); hr.append(Object.assign(document.createElement("th"), { textContent: "SL ↓  TP →" }));
   T.mults.forEach(m => hr.append(Object.assign(document.createElement("th"), { textContent: m + "×" })));
@@ -811,10 +816,11 @@ function renderTpsl(px){
 }
 function renderSignal(px){
   const S = model.signal; if (!S) return;
+  $("sigCS").textContent = `· ${CS === 60 ? "1h" : CS + "m"} candles`; $("tpCS").textContent = `· ${CS === 60 ? "1h" : CS + "m"} candles`;
   const tb = $("sigBody"); tb.innerHTML = "";
   const verdicts = {};
   for (const k of ["lean", "stretch"]) {
-    const st = S.stats[k], v = setupVerdict(st); verdicts[k] = v;
+    const st = S.stats[k], v = setupVerdict(st, S.h || 5); verdicts[k] = v;
     const tr = document.createElement("tr");
     const cells = [SETUPS[k].name, SETUPS[k].trig, String(st.n),
       st.n ? pct(st.win / st.n, 1) : "—",
@@ -828,13 +834,13 @@ function renderSignal(px){
   if (S.stretchDir) active.push({ k: "stretch", dir: S.stretchDir });
   const proven = active.filter(a => verdicts[a.k].ok);
   const big = $("sigBig"), why = $("sigWhy"), lv = $("sigLevels");
-  const H5 = model.horizons[5], s5 = Math.sqrt(model.Vnow * 5), a68 = H5.q68 * s5, a95 = H5.q95 * s5;
+  const SHh = S.h || 5, H5 = model.horizons[SHh], s5 = Math.sqrt(model.Vnow * SHh), a68 = H5.q68 * s5, a95 = H5.q95 * s5;
   lv.textContent = "";
   const dirs = new Set(proven.map(a => a.dir));
   if (proven.length && dirs.size === 1) {
     const d = proven[0].dir;
     big.textContent = d > 0 ? "BUY" : "SELL"; big.className = "sigbig " + (d > 0 ? "buy" : "sell");
-    why.textContent = `${proven.map(a => SETUPS[a.k].name).join(" + ")} is active and has a tested edge on this coin. Hold for about 5 minutes.`;
+    why.textContent = `${proven.map(a => SETUPS[a.k].name).join(" + ")} is active and has a tested edge on this coin. Hold for about ${durName(SHh)} (one ${CS === 60 ? "1h" : CS + "m"} candle).`;
     const Lv = model.tpsl ? tpslLevels(px, d) : null;
     const stop = Lv ? Lv.slP : (d > 0 ? px * Math.exp(-a95) : px * Math.exp(a95));
     const tgt = Lv ? Lv.tpP : (d > 0 ? px * Math.exp(a68) : px * Math.exp(-a68));
@@ -927,6 +933,16 @@ function renderContext(px){
 /* ---------- chart ---------- */
 function cssv(n){ return getComputedStyle(document.documentElement).getPropertyValue(n).trim(); }
 let HZ = 5, CS = 1, ZOOM = 150;
+// each candle size gets its own signal and TP/SL, sized for one candle of that size
+function applySig(){
+  if (!model || !model.sigFor) return;
+  const S = model.sigFor(CS);
+  const keepLive = model.signal && model.signal.h === CS ? model.signal.live : undefined;
+  model.signal = S.signal; model.tpsl = S.tpsl;
+  if (keepLive) model.signal.live = keepLive;
+}
+const hzName = (h) => h >= 60 ? (h / 60) + "-hour" : h + "-minute";
+const durName = (m) => m >= 120 ? `${Math.round(m / 60)} hours` : m >= 60 ? "1 hour" : `${m} minutes`;
 try { const zz = +localStorage.getItem("radar.zoom"); if (zz >= 20 && zz <= 600) ZOOM = zz; } catch (e) {}
 try { const z = +localStorage.getItem("radar.hz"); if ([1, 5, 15, 60].includes(z)) HZ = z; const c = +localStorage.getItem("radar.cs"); if ([1, 2, 5, 10, 15, 30, 60].includes(c)) CS = c; } catch (e) {}
 function syncSeg(){
@@ -950,7 +966,7 @@ document.querySelectorAll(".seg button[data-hz]").forEach(b => b.addEventListene
   HZ = +b.dataset.hz; syncSeg(); try { localStorage.setItem("radar.hz", String(HZ)); localStorage.setItem("radar.cs", String(CS)); } catch (e) {} redraw();
 }));
 document.querySelectorAll(".seg button[data-cs]").forEach(b => b.addEventListener("click", () => {
-  CS = +b.dataset.cs; syncSeg(); try { localStorage.setItem("radar.hz", String(HZ)); localStorage.setItem("radar.cs", String(CS)); } catch (e) {} redraw();
+  CS = +b.dataset.cs; syncSeg(); try { localStorage.setItem("radar.hz", String(HZ)); localStorage.setItem("radar.cs", String(CS)); } catch (e) {} applySig(); if (model) renderAll(); else redraw();
 }));
 function aggregate(src, step){
   const out = [];
@@ -1152,7 +1168,7 @@ async function tick(){
     const nb = await fetchKlines(3);
     const before = bars.length ? bars[bars.length - 1].t : 0;
     mergeBars(nb);
-    if (bars[bars.length - 1].t !== before) model = analyze(bars);
+    if (bars[bars.length - 1].t !== before) { model = analyze(bars); applySig(); }
     if (Date.now() - lastCtx > CTX_MS) await loadContext();
     failCount = 0;
     hideNotice();
@@ -1186,7 +1202,7 @@ async function start(){
     catch (e) { if (isStop(e)) throw e; source = "bybit"; setStatus("Binance didn't answer, trying Bybit…"); hist = await loadHistory(); }
     mergeBars(hist);
     if (bars.length < 600) throw { code: "short", message: "Not enough candle history for this pair. Check the pair name, for example ARBUSDT." };
-    model = analyze(bars);
+    model = analyze(bars); applySig();
     renderAll();
     setStatus("Loading funding, open interest and options data…");
     await loadContext();
