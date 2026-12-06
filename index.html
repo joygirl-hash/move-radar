@@ -97,6 +97,9 @@ details p,details li{max-width:72ch;color:var(--muted)}
 .sigrow{display:flex;flex-wrap:wrap;gap:14px;align-items:center}
 .sigbig{font-family:var(--f-display);font-weight:700;font-size:1.6rem;letter-spacing:.04em;padding:6px 18px;border-radius:8px;border:2px solid currentColor}
 .sigbig.buy{color:var(--up)} .sigbig.sell{color:var(--down)} .sigbig.wait{color:var(--muted)}
+.sigbig.unproven{border-style:dashed;opacity:.85}
+.sigbig .tag{display:block;font-family:var(--f-body);font-size:.7rem;font-weight:600;letter-spacing:.06em;text-align:center}
+.togg{display:inline-flex;gap:6px;align-items:center;cursor:pointer}
 .tpslrow{display:flex;flex-wrap:wrap;gap:14px;align-items:stretch}
 .tpbox{border:2px solid currentColor;border-radius:8px;padding:10px 16px;display:flex;flex-direction:column;gap:2px;min-width:170px}
 .tpbox.tp{color:var(--up)} .tpbox.entry{color:var(--accent)}
@@ -157,6 +160,7 @@ details p,details li{max-width:72ch;color:var(--muted)}
           <option value="0.002">Spot, about 0.20% round trip</option>
         </select>
       </label>
+      <label class="small muted togg" for="unproven"><input type="checkbox" id="unproven"> Show unproven signals</label>
     </div>
     <div class="sigrow">
       <span class="sigbig wait" id="sigBig">WAIT</span>
@@ -697,6 +701,10 @@ function callLabel(p){ return p >= 0.52 ? ["Bullish", "up"] : p <= 0.48 ? ["Bear
 let FEE = 0.001;
 try { const f = localStorage.getItem("radar.fee"); if (f) FEE = +f; } catch (e) {}
 $("fee").value = String(FEE);
+let UNPROVEN = false;
+try { UNPROVEN = localStorage.getItem("radar.unproven") === "1"; } catch (e) {}
+$("unproven").checked = UNPROVEN;
+$("unproven").addEventListener("change", () => { UNPROVEN = $("unproven").checked; try { localStorage.setItem("radar.unproven", UNPROVEN ? "1" : "0"); } catch (e) {} if (model) renderAll(); });
 $("fee").addEventListener("change", () => { FEE = +$("fee").value; try { localStorage.setItem("radar.fee", String(FEE)); } catch (e) {} if (model) renderAll(); });
 const SETUPS = {
   lean: { name: "Momentum and flow lean", trig: "The direction model's strongest 25% of readings" },
@@ -834,6 +842,15 @@ function renderSignal(px){
   } else if (proven.length) {
     big.textContent = "WAIT"; big.className = "sigbig wait";
     why.textContent = "Two tested setups point opposite ways. Stay out until they agree.";
+  } else if (active.length && UNPROVEN && new Set(active.map(a => a.dir)).size === 1) {
+    const d = active[0].dir;
+    big.innerHTML = `${d > 0 ? "BUY" : "SELL"}<span class="tag">UNPROVEN</span>`; big.className = "sigbig unproven " + (d > 0 ? "buy" : "sell");
+    why.textContent = `${active.map(a => SETUPS[a.k].name).join(" and ")} ${active.length > 1 ? "both say" : "says"} ${d > 0 ? "buy" : "sell"}, but ${active.length > 1 ? "neither has" : "it hasn't"} proven itself on this coin lately (${verdicts[active[0].k].why.toLowerCase()}). Shown because Show unproven signals is on. Use small size.`;
+    const Lv = model.tpsl ? tpslLevels(px, d) : null;
+    if (Lv) lv.textContent = `Entry ~${fp(px)} · Take profit ${fp(Lv.tpP)} · Stop loss ${fp(Lv.slP)} · Reward to risk 1 : ${(Math.abs(Lv.tpP - px) / Math.abs(px - Lv.slP)).toFixed(2)}`;
+  } else if (active.length > 1 && UNPROVEN) {
+    big.textContent = "WAIT"; big.className = "sigbig wait";
+    why.textContent = "Two unproven setups point opposite ways. Stay out until they agree.";
   } else if (active.length) {
     big.textContent = "WAIT"; big.className = "sigbig wait";
     const a = active[0];
@@ -842,7 +859,7 @@ function renderSignal(px){
     big.textContent = "WAIT"; big.className = "sigbig wait";
     why.textContent = "No setup is active on this candle. Patience is a position.";
   }
-  model.signal.live = big.textContent;
+  model.signal.live = big.classList.contains("unproven") ? (big.classList.contains("buy") ? "BUY?" : "SELL?") : big.textContent;
 }
 
 function renderCalls(px){
@@ -1043,7 +1060,7 @@ function drawChart(px){
   if (lab) {
     const b = show[show.length - 1];
     g.font = `800 20px ${cssv("--f-body")}`; g.textBaseline = "bottom";
-    g.fillStyle = lab === "BUY" ? up : lab === "SELL" ? down : muted;
+    g.fillStyle = lab.startsWith("BUY") ? up : lab.startsWith("SELL") ? down : muted;
     const tw = g.measureText(lab).width;
     g.fillText(lab, Math.max(L, x0 - tw / 2), Math.max(T + 18, y(b.h) - 38));
   }
