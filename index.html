@@ -86,6 +86,9 @@ td.n{font-family:var(--f-num);font-variant-numeric:tabular-nums;white-space:nowr
 .verdict.good{color:var(--up)} .verdict.bad{color:var(--down)} .verdict.meh{color:var(--warn)}
 .notice{border:1px solid var(--line);border-left:4px solid var(--accent);background:var(--panel);border-radius:6px;padding:12px 14px;display:flex;flex-direction:column;gap:8px}
 .notice.err{border-left-color:var(--down)}
+.bostate{display:flex;flex-wrap:wrap;gap:14px;align-items:center}
+.botrades td,.botrades th{padding:4px 8px}
+.flag{font-weight:600} .flag.hot{color:var(--down)} .flag.cold{color:var(--up)}
 .kv{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:6px 12px;align-items:baseline}
 .kv .v{font-family:var(--f-num);font-variant-numeric:tabular-nums;text-align:right}
 details{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:12px 16px}
@@ -174,6 +177,39 @@ details p,details li{max-width:72ch;color:var(--muted)}
       <tbody id="sigBody"><tr><td colspan="6" class="empty">Appears once data has loaded.</td></tr></tbody>
     </table></div>
     <p class="small muted" style="margin:0">A setup only turns into BUY or SELL after it has proven itself on this coin's recent candles: right clearly more than half the time (even at the low end of its 95% confidence range), and with an average move of more than twice your fees, which leaves room for slippage. Otherwise it shows WAIT, even when the setup is active. Arrows on the chart mark where each setup fired. Filled arrows worked, hollow ones didn't.</p>
+  </section>
+
+  <section class="card" id="boCard">
+    <div class="sighead">
+      <h2>Trend breakout signal <span class="muted small">· tested on months of data</span></h2>
+      <div class="seg" role="group" aria-label="Breakout candle size">
+        <button type="button" data-bo="15m" aria-pressed="false">15m</button>
+        <button type="button" data-bo="1h" aria-pressed="true">1h</button>
+        <button type="button" data-bo="4h" aria-pressed="false">4h</button>
+      </div>
+    </div>
+    <div class="bostate">
+      <span class="sigbig wait" id="boBig">…</span>
+      <div class="sigwhy" style="flex:1 1 300px;display:flex;flex-direction:column;gap:4px">
+        <span id="boWhy">Loading longer history…</span>
+        <span id="boLevels" class="small num"></span>
+      </div>
+    </div>
+    <div class="kv small" id="boStats">
+      <span class="muted">Trades tested on this coin</span><span class="v" id="boN">—</span>
+      <span class="muted">Won (made money after fees)</span><span class="v" id="boWin">—</span>
+      <span class="muted">Average winner / average loser</span><span class="v" id="boWL">—</span>
+      <span class="muted">Average per trade after fees</span><span class="v" id="boAvg">—</span>
+      <span class="muted">Profit factor (money won ÷ money lost, above 1 is good)</span><span class="v" id="boPF">—</span>
+      <span class="muted">Older half / newer half of the test, total</span><span class="v" id="boHalves">—</span>
+      <span class="muted">Worst drop from a peak</span><span class="v" id="boDD">—</span>
+      <span class="muted">Verdict for this coin</span><span class="v" id="boVerdict">—</span>
+    </div>
+    <details>
+      <summary class="small">Last 10 trades</summary>
+      <div class="tablewrap"><table class="botrades small"><thead><tr><th>Opened</th><th>Side</th><th>Entry</th><th>Closed</th><th class="n">Result after fees</th></tr></thead><tbody id="boTrades"></tbody></table></div>
+    </details>
+    <p class="small muted" style="margin:0">Rules: buy when a candle closes above the highest price of the previous 20 candles while price is above its 200-candle average. Sell when it closes below the lowest of the previous 20 while below that average. The stop starts 2.5 ATR away and follows price, so there is no fixed take profit: small losses, bigger wins. Expect to lose more trades than you win. It wins money only if the winners stay bigger. In our test on BTC, ETH, SOL, XRP and BNB, it made money on 1h candles on all five over about 11 months, and on 4h for four of five. It lost money on 15m for four of five. Past results don't guarantee future ones.</p>
   </section>
 
   <section class="card" id="tpslCard">
@@ -302,7 +338,7 @@ details p,details li{max-width:72ch;color:var(--muted)}
       </table></div>
     </div>
     <div class="card">
-      <h2>Market context</h2>
+      <h2>Fundamentals and sentiment</h2>
       <div class="kv small" id="ctx">
         <span class="muted">Options market expects (DVOL, BTC and ETH only)</span><span class="v" id="cDvol">—</span>
         <span class="muted">Moving now vs options expectation</span><span class="v" id="cRatio">—</span>
@@ -310,8 +346,13 @@ details p,details li{max-width:72ch;color:var(--muted)}
         <span class="muted">Futures price vs spot</span><span class="v" id="cBasis">—</span>
         <span class="muted">Open interest, change over 1 hour</span><span class="v" id="cOI">—</span>
         <span class="muted">Buyers vs sellers, last 15 minutes</span><span class="v" id="cFlow">—</span>
+        <span class="muted">Fear &amp; Greed index (whole crypto market, daily)</span><span class="v" id="cFG">—</span>
+        <span class="muted">Bitcoin dominance (BTC share of crypto market value)</span><span class="v" id="cDom">—</span>
+        <span class="muted">Futures traders long vs short (accounts)</span><span class="v" id="cLS">—</span>
+        <span class="muted">Open interest, change over 24 hours</span><span class="v" id="cOI24">—</span>
+        <span class="muted">Crowd reading</span><span class="v" id="cCrowd">—</span>
       </div>
-      <p class="small muted" style="margin:0" id="ctxNote">Context only. These do not feed the numbers above, but they tell you who is crowded on one side.</p>
+      <p class="small muted" style="margin:0" id="ctxNote">Use these as a warning, not a trigger. Extreme greed, high funding and many long accounts mean longs are crowded, so a drop can be sharp. Extreme fear means the opposite. We tested blocking trades at those extremes on 5 coins, and it didn't improve results consistently, so they don't switch signals off. News isn't included: there is no free live news feed a web page can read.</p>
     </div>
   </section>
 
@@ -328,6 +369,7 @@ details p,details li{max-width:72ch;color:var(--muted)}
   </details>
 </div>
 
+<script src="trend.js"></script>
 <script>
 (() => {
 "use strict";
@@ -707,7 +749,7 @@ let UNPROVEN = false;
 try { UNPROVEN = localStorage.getItem("radar.unproven") === "1"; } catch (e) {}
 $("unproven").checked = UNPROVEN;
 $("unproven").addEventListener("change", () => { UNPROVEN = $("unproven").checked; try { localStorage.setItem("radar.unproven", UNPROVEN ? "1" : "0"); } catch (e) {} if (model) renderAll(); });
-$("fee").addEventListener("change", () => { FEE = +$("fee").value; try { localStorage.setItem("radar.fee", String(FEE)); } catch (e) {} if (model) renderAll(); });
+$("fee").addEventListener("change", () => { FEE = +$("fee").value; try { localStorage.setItem("radar.fee", String(FEE)); } catch (e) {} if (boData.K.length) { computeBO(); renderBO(); } if (model) renderAll(); });
 const SETUPS = {
   lean: { name: "Momentum and flow lean", trig: "The direction model's strongest 25% of readings" },
   stretch: { name: "Stretched from 1-hour average", trig: "Price far below (buy) or above (sell) the 1-hour volume-weighted average, betting on a snap back" }
@@ -927,6 +969,17 @@ function renderContext(px){
     $("cBasis").textContent = sgnPct(ctx.basis, 3);
   } else { $("cFund").textContent = ctx.futErr ? "No futures market found" : "Loading…"; $("cBasis").textContent = "—"; }
   $("cOI").textContent = ctx.oiChg != null ? sgnPct(ctx.oiChg, 2) + (ctx.oiChg > 0.01 ? " (new positions opening)" : ctx.oiChg < -0.01 ? " (positions closing)" : "") : (ctx.futErr ? "—" : "Loading…");
+  if (ctx.fg) { const f = ctx.fg, e = $("cFG"); e.textContent = `${f.v} ${f.label}${f.wk != null ? ` (week ago ${f.wk})` : ""}`; e.className = "v flag " + (f.v >= 75 ? "hot" : f.v <= 25 ? "cold" : ""); } else $("cFG").textContent = "Not available";
+  $("cDom").textContent = ctx.dom != null ? `${ctx.dom.toFixed(1)}%` : "Not available";
+  $("cLS").textContent = ctx.ls ? `${pct(ctx.ls.long, 0)} long · ratio ${ctx.ls.ratio.toFixed(2)}` : (ctx.futErr ? "—" : "Not available");
+  $("cOI24").textContent = ctx.oi24 != null ? sgnPct(ctx.oi24, 1) : (ctx.futErr ? "—" : "Not available");
+  {
+    const hot = (ctx.fg && ctx.fg.v >= 75 ? 1 : 0) + (ctx.funding > 0.0003 ? 1 : 0) + (ctx.ls && ctx.ls.ratio > 2 ? 1 : 0);
+    const cold = (ctx.fg && ctx.fg.v <= 25 ? 1 : 0) + (ctx.funding != null && ctx.funding < -0.0001 ? 1 : 0) + (ctx.ls && ctx.ls.ratio < 0.8 ? 1 : 0);
+    const e = $("cCrowd");
+    e.textContent = hot >= 2 ? "Longs crowded: be careful buying" : cold >= 2 ? "Shorts crowded: be careful selling" : hot || cold ? "Mild crowding" : "Balanced";
+    e.className = "v flag " + (hot >= 2 ? "hot" : cold >= 2 ? "cold" : "");
+  }
   $("cFlow").textContent = isFinite(M.flow15) ? `${Math.round((M.flow15 + 1) * 50)}% buy-side ${M.flow15 > 0.1 ? "(buyers pushing)" : M.flow15 < -0.1 ? "(sellers pushing)" : "(balanced)"}` : "Not available from backup source";
 }
 
@@ -1147,7 +1200,112 @@ async function loadContext(){
       if (Array.isArray(rows) && rows.length) ctx.dvol = +rows[rows.length - 1][4];
     } catch (e) { if (isStop(e)) throw e; }
   } else ctx.dvol = null;
+  // sentiment and positioning; each one optional
+  try {
+    const f = await getJSON("https://api.alternative.me/fng/?limit=8");
+    const d = f && f.data; if (Array.isArray(d) && d.length) ctx.fg = { v: +d[0].value, label: d[0].value_classification, wk: d.length > 7 ? +d[7].value : null };
+  } catch (e) {}
+  try {
+    const g = await getJSON("https://api.coingecko.com/api/v3/global");
+    if (g && g.data && g.data.market_cap_percentage) ctx.dom = +g.data.market_cap_percentage.btc;
+  } catch (e) {}
+  if (!ctx.futErr) {
+    try {
+      const ls = await getJSON(`https://fapi.binance.com/futures/data/globalLongShortAccountRatio?symbol=${symbol}&period=1h&limit=1`);
+      if (Array.isArray(ls) && ls.length) ctx.ls = { ratio: +ls[0].longShortRatio, long: +ls[0].longAccount };
+      const oi = await getJSON(`https://fapi.binance.com/futures/data/openInterestHist?symbol=${symbol}&period=1h&limit=25`);
+      if (Array.isArray(oi) && oi.length > 1) ctx.oi24 = +oi[oi.length - 1].sumOpenInterest / +oi[0].sumOpenInterest - 1;
+    } catch (e) {}
+  }
 }
+/* ---------- trend breakout: native candles, months of history ---------- */
+const BO_PAGES = { "15m": 10, "1h": 8, "4h": 4 }, BO_MS = { "15m": 9e5, "1h": 36e5, "4h": 144e5 };
+let BOTF = "1h"; try { const v = localStorage.getItem("radar.bo"); if (BO_PAGES[v]) BOTF = v; } catch (e) {}
+let boData = { key: null, K: [], t: 0 }, boRes = null, boBusy = false;
+const mapK = k => ({ t: +k[0], o: +k[1], h: +k[2], l: +k[3], c: +k[4], v: +k[5] });
+async function loadBO(force){
+  if (boBusy) return; boBusy = true;
+  try {
+    const key = symbol + "|" + BOTF;
+    if (force || boData.key !== key) {
+      $("boWhy").textContent = `Loading months of ${BOTF} candles…`; $("boBig").textContent = "…"; $("boBig").className = "sigbig wait";
+      let all = [], end = null;
+      for (let p = 0; p < BO_PAGES[BOTF]; p++) {
+        const j = await getJSON(`${BIN}?symbol=${symbol}&interval=${BOTF}&limit=1000` + (end ? `&endTime=${end}` : ""));
+        if (!Array.isArray(j) || !j.length) break;
+        all = j.map(mapK).concat(all); end = +j[0][0] - 1;
+        if (j.length < 1000) break;
+      }
+      if (symbol + "|" + BOTF !== key) return;
+      boData = { key, K: all, t: Date.now() };
+    } else if (Date.now() - boData.t > 30000) {
+      const j = await getJSON(`${BIN}?symbol=${symbol}&interval=${BOTF}&limit=3`);
+      if (Array.isArray(j)) for (const b of j.map(mapK)) { const K = boData.K, k = K.length - 1; if (K[k].t === b.t) K[k] = b; else if (b.t > K[k].t) K.push(b); }
+      boData.t = Date.now();
+    } else { renderBO(); return; }
+    computeBO(); renderBO();
+  } catch (e) {
+    if (isStop(e)) return;
+    $("boWhy").textContent = "Couldn't load the longer history from Binance (" + (e.message || e.code || "error") + "). It will retry.";
+    boData.t = 0;
+  } finally { boBusy = false; }
+}
+function computeBO(){
+  const now = Date.now(), K = boData.K.filter(b => b.t + BO_MS[BOTF] <= now); // closed candles only
+  if (K.length < BO.WARM + 60) { boRes = { short: true, n: K.length }; return; }
+  boRes = boStudy(K, FEE); boRes.tf = BOTF;
+}
+function renderBO(){
+  const big = $("boBig"), why = $("boWhy"), lv = $("boLevels");
+  if (!boRes) return;
+  if (boRes.short) { big.textContent = "WAIT"; big.className = "sigbig wait"; why.textContent = "Not enough history for this coin on this candle size yet."; lv.textContent = ""; return; }
+  const R = boRes, L = R.live, px = live ? live.c : R.last.c, S = R.stats;
+  const tm = (t) => new Date(t).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
+  const good = S.n >= 30 && S.pf > 1.1 && S.avg > 0 && R.first.total > 0 && R.second.total > 0;
+  const okish = S.n >= 30 && S.pf > 1 && S.avg > 0;
+  if (L.inTrade) {
+    const d = L.dir, pnl = d * (px / L.entry - 1) - FEE;
+    big.textContent = d > 0 ? "BUY" : "SELL"; big.className = "sigbig " + (d > 0 ? "buy" : "sell") + (good ? "" : " unproven");
+    const fresh = L.i === boData.K.filter(b => b.t + BO_MS[BOTF] <= Date.now()).length - 1;
+    why.textContent = `${fresh ? "New signal on the last closed candle. " : ""}${d > 0 ? "Long" : "Short"} since ${tm(L.t)} at ${fp(L.entry)}. Hold until the trailing stop is hit.${good ? "" : " This setup hasn't been reliable on this coin, so treat it as unproven."}`;
+    lv.innerHTML = "";
+    const add = (t, c) => { const sp = document.createElement("span"); sp.textContent = t; if (c) sp.style.color = c; lv.append(sp, document.createTextNode("  ·  ")); };
+    add(`Stop loss now ${fp(L.stop)} (${pct(Math.abs(px - L.stop) / px, 2)} away)`, "var(--down)");
+    add(`Started at ${fp(L.stop0)}`);
+    add(`Result so far ${sgnPct(pnl, 2)}`, pnl >= 0 ? "var(--up)" : "var(--down)");
+    lv.lastChild.remove();
+  } else {
+    big.textContent = "WAIT"; big.className = "sigbig wait";
+    why.textContent = L.why || "No breakout on the last closed candle.";
+    const up = R.last.c > R.e200;
+    lv.textContent = up
+      ? `Next buy if a ${R.tf} candle closes above ${fp(L.hh)}. Sells are off while price is above its 200-candle average (${fp(R.e200)}).`
+      : `Next sell if a ${R.tf} candle closes below ${fp(L.ll)}. Buys are off while price is below its 200-candle average (${fp(R.e200)}).`;
+  }
+  $("boN").textContent = `${S.n} over ${Math.round(R.days)} days`;
+  $("boWin").textContent = S.n ? `${pct(S.win, 0)} ${ciTxt(S.win, S.n)}` : "—";
+  $("boWL").textContent = S.n ? `${sgnPct(S.avgWin, 2)} / −${pct(S.avgLoss, 2)}` : "—";
+  const av = $("boAvg"); av.textContent = S.n ? sgnPct(S.avg, 3) : "—"; av.style.color = S.avg > 0 ? "var(--up)" : "var(--down)";
+  $("boPF").textContent = S.n ? (isFinite(S.pf) ? S.pf.toFixed(2) : "∞") : "—";
+  $("boHalves").textContent = S.n ? `${sgnPct(R.first.total || 0, 1)} / ${sgnPct(R.second.total || 0, 1)}` : "—";
+  $("boDD").textContent = S.n ? `−${pct(S.dd, 1)}` : "—";
+  const v = $("boVerdict");
+  if (good) { v.textContent = "Has worked here (both halves profitable)"; v.style.color = "var(--up)"; }
+  else if (okish) { v.textContent = "Slightly positive, not consistent"; v.style.color = "var(--warn)"; }
+  else { v.textContent = S.n < 30 ? "Too few trades to judge" : "Hasn't worked on this coin here"; v.style.color = "var(--down)"; }
+  const tb = $("boTrades"); tb.innerHTML = "";
+  for (const t of R.all.slice(-10).reverse()) {
+    const tr = document.createElement("tr");
+    const cells = [tm(t.t), t.dir > 0 ? "Buy" : "Sell", fp(t.entry), t.open ? "Still open" : tm(t.exitT), sgnPct(t.ret, 2)];
+    cells.forEach((c, j) => { const td = document.createElement("td"); td.textContent = c; if (j === 4) { td.className = "n"; td.style.color = t.ret > 0 ? "var(--up)" : "var(--down)"; } if (j === 1) td.style.color = t.dir > 0 ? "var(--up)" : "var(--down)"; tr.append(td); });
+    tb.append(tr);
+  }
+}
+function syncBOSeg(){ document.querySelectorAll(".seg button[data-bo]").forEach(b => b.setAttribute("aria-pressed", String(b.dataset.bo === BOTF))); }
+syncBOSeg();
+document.querySelectorAll(".seg button[data-bo]").forEach(b => b.addEventListener("click", () => {
+  BOTF = b.dataset.bo; syncBOSeg(); try { localStorage.setItem("radar.bo", BOTF); } catch (e) {} loadBO(true);
+}));
 function isStop(e){ return e && ["not_in_manifest", "cancelled", "approval_required", "server_not_connected", "not_granted", "capability_disabled", "blocked_by_policy", "consent_required"].includes(e.code); }
 function handleStop(e){
   running = false; clearTimeout(pollTimer);
@@ -1170,6 +1328,7 @@ async function tick(){
     mergeBars(nb);
     if (bars[bars.length - 1].t !== before) { model = analyze(bars); applySig(); }
     if (Date.now() - lastCtx > CTX_MS) await loadContext();
+    if (source === "binance") loadBO(false);
     failCount = 0;
     hideNotice();
     setStatus(`Live · updated ${new Date().toLocaleTimeString()} · refreshes every 5 seconds`, "live");
@@ -1206,6 +1365,7 @@ async function start(){
     renderAll();
     setStatus("Loading funding, open interest and options data…");
     await loadContext();
+    if (source === "binance") loadBO(true); else { $("boWhy").textContent = "The breakout signal needs Binance data, which isn't reachable right now."; }
     renderAll();
     running = true; busy = false;
     $("start").textContent = "Restart"; $("start").disabled = false;
