@@ -22,6 +22,7 @@
   --accent:#7d9cff; --up:#3cc49c; --down:#ff7a6e; --warn:#e0a948; --calm:#6fb1e8;
   --band68:rgba(125,156,255,.24); --band95:rgba(125,156,255,.10); color-scheme:dark}
 *{box-sizing:border-box}
+[hidden]{display:none!important}
 body{background:var(--bg);color:var(--ink);font-family:var(--f-body);font-size:14px;line-height:1.45;
   padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px));padding-block:18px 40px}
 .wrap{max-width:1400px;margin:0 auto;display:flex;flex-direction:column;gap:14px}
@@ -154,6 +155,13 @@ details p,details li{max-width:72ch;color:var(--muted)}
     <span class="muted small" id="srcLabel">Source: waiting</span>
   </section>
 
+  <section class="card" id="bigCard">
+    <h2>The bigger picture right now</h2>
+    <div class="lean"><span class="pill flat" id="bigTrend">Loading daily candles…</span><span class="pill normal" id="bigVol" hidden></span><span class="pill normal" id="bigFG" hidden></span></div>
+    <span id="bigText"></span>
+    <span class="small muted" id="bigNext"></span>
+  </section>
+
   <section class="card sigcard" id="sigCard">
     <div class="sighead">
       <h2>Trade signal on the live candle <span class="muted small" id="sigCS"></span></h2>
@@ -184,8 +192,8 @@ details p,details li{max-width:72ch;color:var(--muted)}
       <h2>Trend breakout signal <span class="muted small">· tested on months of data</span></h2>
       <div class="seg" role="group" aria-label="Breakout candle size">
         <button type="button" data-bo="15m" aria-pressed="false">15m</button>
-        <button type="button" data-bo="1h" aria-pressed="true">1h</button>
-        <button type="button" data-bo="4h" aria-pressed="false">4h</button>
+        <button type="button" data-bo="1h" aria-pressed="false">1h</button>
+        <button type="button" data-bo="4h" aria-pressed="true">4h</button>
       </div>
     </div>
     <div class="bostate">
@@ -193,6 +201,7 @@ details p,details li{max-width:72ch;color:var(--muted)}
       <div class="sigwhy" style="flex:1 1 300px;display:flex;flex-direction:column;gap:4px">
         <span id="boWhy">Loading longer history…</span>
         <span id="boLevels" class="small num"></span>
+        <span id="boSize" class="small muted"></span>
       </div>
     </div>
     <div class="kv small" id="boStats">
@@ -209,7 +218,7 @@ details p,details li{max-width:72ch;color:var(--muted)}
       <summary class="small">Last 10 trades</summary>
       <div class="tablewrap"><table class="botrades small"><thead><tr><th>Opened</th><th>Side</th><th>Entry</th><th>Closed</th><th class="n">Result after fees</th></tr></thead><tbody id="boTrades"></tbody></table></div>
     </details>
-    <p class="small muted" style="margin:0">Rules: buy when a candle closes above the highest price of the previous 20 candles while price is above its 200-candle average. Sell when it closes below the lowest of the previous 20 while below that average. The stop starts 2.5 ATR away and follows price, so there is no fixed take profit: small losses, bigger wins. Expect to lose more trades than you win. It wins money only if the winners stay bigger. In our test on BTC, ETH, SOL, XRP and BNB, it made money on 1h candles on all five over about 11 months, and on 4h for four of five. It lost money on 15m for four of five. Past results don't guarantee future ones.</p>
+    <p class="small muted" style="margin:0">Rules: buy when a candle closes above the highest price of the previous 20 candles while price is above its 200-candle average. Sell when it closes below the lowest of the previous 20 while below that average. The stop starts 3.5 ATR away on 4h candles (2.5 on 15m and 1h) and follows price, so there is no fixed take profit: small losses, bigger wins. Expect to lose more trades than you win. We tested eight coins from early 2024 to 20 December 2026 with 0.10% fees. On 4h, seven of the eight made money, about +1.0% per trade on average, and it stayed positive through the December 2026 crash. 1h came out close to break-even (+0.07% per trade). 15m lost money on all eight. Past results don't guarantee future ones.</p>
   </section>
 
   <section class="card" id="tpslCard">
@@ -1220,7 +1229,7 @@ async function loadContext(){
 }
 /* ---------- trend breakout: native candles, months of history ---------- */
 const BO_PAGES = { "15m": 10, "1h": 8, "4h": 4 }, BO_MS = { "15m": 9e5, "1h": 36e5, "4h": 144e5 };
-let BOTF = "1h"; try { const v = localStorage.getItem("radar.bo"); if (BO_PAGES[v]) BOTF = v; } catch (e) {}
+let BOTF = "4h"; try { const v = localStorage.getItem("radar.bo2"); if (BO_PAGES[v]) BOTF = v; } catch (e) {}
 let boData = { key: null, K: [], t: 0 }, boRes = null, boBusy = false;
 const mapK = k => ({ t: +k[0], o: +k[1], h: +k[2], l: +k[3], c: +k[4], v: +k[5] });
 async function loadBO(force){
@@ -1250,15 +1259,44 @@ async function loadBO(force){
     boData.t = 0;
   } finally { boBusy = false; }
 }
+let big = { key: null, t: 0, B: null };
+async function loadBig(){
+  if (big.key === symbol && Date.now() - big.t < 36e5) return renderBig();
+  const key = symbol; big = { key, t: Date.now(), B: null };
+  try {
+    const j = await getJSON(`${BIN}?symbol=${key}&interval=1d&limit=600`);
+    if (big.key === key) big.B = bigPicture(j.map(mapK).filter(b => b.t + 864e5 <= Date.now()));
+  } catch (e) { big.t = Date.now() - 36e5 + 6e4; } // try again in a minute
+  renderBig();
+}
+function renderBig(){
+  const B = big.B, T = $("bigTrend"), V = $("bigVol"), F = $("bigFG"), say = [], now = Date.now();
+  V.hidden = !B; F.hidden = !ctx.fg;
+  if (B) {
+    const px = live ? live.c : bars[bars.length - 1].c, up = px > B.ma200, p = Math.round(B.rvPct * 100);
+    T.textContent = up ? "Long-term trend: up" : "Long-term trend: down"; T.className = "pill " + (up ? "up" : "down");
+    V.textContent = B.rvPct > 0.8 ? "Daily swings: much bigger than usual" : B.rvPct < 0.2 ? "Daily swings: smaller than usual" : "Daily swings: usual size";
+    V.className = "pill " + (B.rvPct > 0.8 ? "volatile" : B.rvPct < 0.2 ? "calm" : "normal");
+    say.push(`Price is ${pct(Math.abs(px / B.ma200 - 1), 0)} ${up ? "above" : "below"} its 200-day average and ${pct(Math.max(0, 1 - px / B.hi), 0)} under its 1-year high.`);
+    say.push(`The last two weeks were wilder than ${p}% of the past year${B.rvPct > 0.8 ? ", so stops need more room and positions should be smaller" : ""}.`);
+  } else { T.textContent = "Not enough daily history for this coin"; T.className = "pill flat"; }
+  if (ctx.fg) {
+    F.textContent = `Fear & Greed: ${ctx.fg.v} (${ctx.fg.label})`; F.className = "pill " + (ctx.fg.v <= 25 || ctx.fg.v >= 75 ? "volatile" : "normal");
+    if (ctx.fg.v <= 25) say.push("The crowd is very fearful. Sharp drops and sudden rebounds are both common in this mood.");
+    if (ctx.fg.v >= 75) say.push("The crowd is very greedy, so a drop can be sharp.");
+  }
+  $("bigText").textContent = say.join(" ");
+  $("bigNext").textContent = "Coming up (your time), when price can jump: " + upcoming(now).slice(0, 3).map(e => `${e.name}, ${new Date(e.t).toLocaleString([], { weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })}`).join(" · ");
+}
 function computeBO(){
   const now = Date.now(), K = boData.K.filter(b => b.t + BO_MS[BOTF] <= now); // closed candles only
   if (K.length < BO.WARM + 60) { boRes = { short: true, n: K.length }; return; }
-  boRes = boStudy(K, FEE); boRes.tf = BOTF;
+  BO.ATRM = BO_ATRM[BOTF]; boRes = boStudy(K, FEE); boRes.tf = BOTF;
 }
 function renderBO(){
   const big = $("boBig"), why = $("boWhy"), lv = $("boLevels");
   if (!boRes) return;
-  if (boRes.short) { big.textContent = "WAIT"; big.className = "sigbig wait"; why.textContent = "Not enough history for this coin on this candle size yet."; lv.textContent = ""; return; }
+  if (boRes.short) { big.textContent = "WAIT"; big.className = "sigbig wait"; why.textContent = "Not enough history for this coin on this candle size yet."; lv.textContent = ""; $("boSize").textContent = ""; return; }
   const R = boRes, L = R.live, px = live ? live.c : R.last.c, S = R.stats;
   const tm = (t) => new Date(t).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
   const good = S.n >= 30 && S.pf > 1.1 && S.avg > 0 && R.first.total > 0 && R.second.total > 0;
@@ -1282,6 +1320,8 @@ function renderBO(){
       ? `Next buy if a ${R.tf} candle closes above ${fp(L.hh)}. Sells are off while price is above its 200-candle average (${fp(R.e200)}).`
       : `Next sell if a ${R.tf} candle closes below ${fp(L.ll)}. Buys are off while price is below its 200-candle average (${fp(R.e200)}).`;
   }
+  const gap = BO_ATRM[R.tf] * R.atr / R.last.c;
+  $("boSize").textContent = `Position size: a new trade's stop would sit ${pct(gap, 1)} away. To risk 1% of your account, keep the whole position near ${Math.round(1 / gap)}% of your account, leverage included.`;
   $("boN").textContent = `${S.n} over ${Math.round(R.days)} days`;
   $("boWin").textContent = S.n ? `${pct(S.win, 0)} ${ciTxt(S.win, S.n)}` : "—";
   $("boWL").textContent = S.n ? `${sgnPct(S.avgWin, 2)} / −${pct(S.avgLoss, 2)}` : "—";
@@ -1304,7 +1344,7 @@ function renderBO(){
 function syncBOSeg(){ document.querySelectorAll(".seg button[data-bo]").forEach(b => b.setAttribute("aria-pressed", String(b.dataset.bo === BOTF))); }
 syncBOSeg();
 document.querySelectorAll(".seg button[data-bo]").forEach(b => b.addEventListener("click", () => {
-  BOTF = b.dataset.bo; syncBOSeg(); try { localStorage.setItem("radar.bo", BOTF); } catch (e) {} loadBO(true);
+  BOTF = b.dataset.bo; syncBOSeg(); try { localStorage.setItem("radar.bo2", BOTF); } catch (e) {} loadBO(true);
 }));
 function isStop(e){ return e && ["not_in_manifest", "cancelled", "approval_required", "server_not_connected", "not_granted", "capability_disabled", "blocked_by_policy", "consent_required"].includes(e.code); }
 function handleStop(e){
@@ -1329,6 +1369,7 @@ async function tick(){
     if (bars[bars.length - 1].t !== before) { model = analyze(bars); applySig(); }
     if (Date.now() - lastCtx > CTX_MS) await loadContext();
     if (source === "binance") loadBO(false);
+    loadBig();
     failCount = 0;
     hideNotice();
     setStatus(`Live · updated ${new Date().toLocaleTimeString()} · refreshes every 5 seconds`, "live");
@@ -1366,6 +1407,7 @@ async function start(){
     setStatus("Loading funding, open interest and options data…");
     await loadContext();
     if (source === "binance") loadBO(true); else { $("boWhy").textContent = "The breakout signal needs Binance data, which isn't reachable right now."; }
+    loadBig();
     renderAll();
     running = true; busy = false;
     $("start").textContent = "Restart"; $("start").disabled = false;
