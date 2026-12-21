@@ -53,7 +53,9 @@ function boStudy(K, fee){
   const all = boSim(K, I, fee), closed = all.filter(t => !t.open), h = Math.floor(closed.length / 2);
   const last = all[all.length - 1];
   const live = last && last.open ? { inTrade: true, ...last } : { inTrade: false, ...boCheck(K, I, n - 1) };
-  return { all, closed, stats: boStats(closed), first: boStats(closed.slice(0, h)), second: boStats(closed.slice(h)),
+  // levels the candle now in progress has to close beyond
+  const nx = boRange(K, n), e2 = I.e200[n - 1], next = { buy: Math.max(nx.hh, e2), sell: Math.min(nx.ll, e2) };
+  return { all, closed, I, next, stats: boStats(closed), first: boStats(closed.slice(0, h)), second: boStats(closed.slice(h)),
     hold: (K[n - 1].c / K[BO.WARM].c - 1), days: (K[n - 1].t - K[BO.WARM].t) / 864e5, live, atr: I.atr[n - 1], e200: I.e200[n - 1], last: K[n - 1] };
 }
 

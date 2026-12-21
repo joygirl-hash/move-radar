@@ -3,7 +3,7 @@
 A one-page crypto dashboard for 1 to 5 minute trading. Open it in any browser:
 **https://joygirl-hash.github.io/move-radar/**
 
-For a chosen Binance coin it shows:
+For a chosen Binance coin, or gold through the PAXG token, it shows:
 - the likely price range for the next 1 and 5 minutes, plus a wide range for stops
 - the market mood (Calm, Normal, Volatile)
 - a direction lean with its real, self-graded hit rate

@@ -15,6 +15,7 @@ showBand = input.bool(false, "Show past forecast band (check how often price sta
 posIn    = input.string("Top right", "Panel position", options = ["Top right", "Bottom right", "Top left", "Bottom left"])
 boTF     = input.timeframe("240", "Trend breakout candle size (tested best on 4h)")
 showBO   = input.bool(true, "Show trend breakout signals and trailing stop")
+showMsg  = input.bool(true, "Show the big BUY / WAIT message at the top of the chart")
 
 upCol   = color.new(#26a69a, 0)
 downCol = color.new(#ef5350, 0)
@@ -257,15 +258,23 @@ boCalc() =>
             be := close
             bs := close + boMult * a14
     // return the previous (closed) candle's values; with lookahead_on this is the standard non-repainting pattern
-    [bp[1], be[1], bs[1], hh[1], ll[1], e200[1], a14[1]]
+    // hh and ll already look only at closed candles, so they are the levels the current candle must close beyond
+    [bp[1], be[1], bs[1], hh, ll, e200[1], a14[1], held[1]]
 
 // values of the last CLOSED breakout candle, so signals never repaint
-[boPos, boEntry, boStop, boHH, boLL, boE200, boAtr] = request.security(syminfo.tickerid, boTF, boCalc(), lookahead = barmerge.lookahead_on)
+[boPos, boEntry, boStop, boHH, boLL, boE200, boAtr, boHeld] = request.security(syminfo.tickerid, boTF, boCalc(), lookahead = barmerge.lookahead_on)
+buyAt    = math.max(boHH, boE200)
+sellAt   = math.min(boLL, boE200)
+isGold   = syminfo.basecurrency == "XAU" or syminfo.basecurrency == "PAXG" or syminfo.basecurrency == "XAUT"
 boBuy    = boPos == 1 and boPos[1] != 1
 boSell   = boPos == -1 and boPos[1] != -1
-plotshape(showBO and boBuy, "Breakout BUY", shape.labelup, location.belowbar, upCol, text = "BUY", textcolor = color.white, size = size.small)
-plotshape(showBO and boSell, "Breakout SELL", shape.labeldown, location.abovebar, downCol, text = "SELL", textcolor = color.white, size = size.small)
+plotshape(showBO and boBuy, "Breakout BUY", shape.labelup, location.belowbar, upCol, text = "BUY", textcolor = color.white, size = size.large)
+plotshape(showBO and boSell, "Breakout SELL", shape.labeldown, location.abovebar, downCol, text = "SELL", textcolor = color.white, size = size.normal)
 plot(showBO and boPos != 0 ? boStop : na, "Breakout trailing stop", boPos == 1 ? downCol : upCol, 2, plot.style_linebr)
+
+// next buy price, drawn only when it is close enough not to squash the chart
+nearBuy = boPos != 1 and buyAt > close and buyAt / close - 1.0 < 0.01
+plot(showBO and nearBuy ? buyAt : na, "Next BUY price", upCol, 2, plot.style_linebr)
 
 // BTC dominance (TradingView index), daily, with 7-day change
 btcD   = request.security("CRYPTOCAP:BTC.D", "D", close, ignore_invalid_symbol = true)
@@ -304,6 +313,7 @@ alertcondition(boPos[1] != 0 and boPos == 0, "Trend breakout stop hit", "Move Ra
 // ───── Drawing: panel, cone and projected candles (last candle only)
 pos = posIn == "Top right" ? position.top_right : posIn == "Bottom right" ? position.bottom_right : posIn == "Top left" ? position.top_left : position.bottom_left
 var table panel = table.new(pos, 2, 22, bgcolor = color.new(#0f1620, 10), border_color = color.new(#2a3442, 0), border_width = 1, frame_color = color.new(#2a3442, 0), frame_width = 1)
+var table msg = table.new(position.top_center, 1, 2, bgcolor = color.new(#0f1620, 10), frame_color = color.new(#2a3442, 0), frame_width = 1)
 var line[] drawn = array.new<line>()
 
 row(int i, string k, string v, color vc) =>
@@ -405,8 +415,8 @@ if barstate.islast
         row(16, "Breakout stop loss (trailing)", str.tostring(boStop, format.mintick), downCol)
     else
         row(15, boLbl, "WAIT · no breakout", flatCol)
-        row(16, "Next trigger", close > boE200 ? "Buy on close above " + str.tostring(boHH, format.mintick) : "Sell on close below " + str.tostring(boLL, format.mintick), keyCol)
-    row(17, "Bitcoin dominance", na(btcD) ? "n/a" : str.tostring(btcD, "0.0") + "%" + (na(btcD7) ? "" : " · 7d " + (btcD - btcD7 >= 0 ? "+" : "") + str.tostring(btcD - btcD7, "0.0")), txtCol)
+        row(16, "Next BUY price", boTF + " close above " + str.tostring(buyAt, format.mintick), upCol)
+    row(17, "Bitcoin dominance", na(btcD) or isGold ? "n/a" : str.tostring(btcD, "0.0") + "%" + (na(btcD7) ? "" : " · 7d " + (btcD - btcD7 >= 0 ? "+" : "") + str.tostring(btcD - btcD7, "0.0")), txtCol)
     if na(ma200D)
         row(18, "Long-term trend (200-day)", "Not enough history", keyCol)
     else
@@ -414,10 +424,20 @@ if barstate.islast
         row(18, "Long-term trend (200-day)", (bigUp ? "Up" : "Down") + (na(hi1y) ? "" : " · " + pctTxt(math.max(0.0, 1.0 - close / hi1y), "0") + " under 1-year high"), bigUp ? upCol : downCol)
     row(19, "Daily swings vs past year", na(volRank) ? "Not enough history" : (volRank > 80 ? "Much bigger" : volRank < 20 ? "Smaller" : "Usual size") + " · " + str.tostring(math.round(volRank)) + "th pct", na(volRank) ? keyCol : volRank > 80 ? color.new(#f0b44c, 0) : txtCol)
     stopGap = boMult * boAtr / close
-    row(20, "Position size for 1% risk", na(stopGap) or stopGap <= 0 ? "n/a" : str.tostring(math.round(1.0 / stopGap)) + "% of account (stop " + pctTxt(stopGap, "0.0") + " away)", txtCol)
+    row(20, "Position size for 1% risk", na(stopGap) or stopGap <= 0 ? "n/a" : str.tostring(math.min(100, math.round(1.0 / stopGap))) + "% of account (stop " + pctTxt(stopGap, "0.0") + " away)", txtCol)
     yNow = year(timenow, "UTC")
     mNow = month(timenow, "UTC")
     expThis = lastFriday(yNow, mNow)
     expNext = lastFriday(mNow == 12 ? yNow + 1 : yNow, mNow == 12 ? 1 : mNow + 1)
     hrsLeft = ((expThis > timenow ? expThis : expNext) - timenow) / 3600000.0
-    row(21, "Monthly options expiry", hrsLeft < 48 ? "In " + str.tostring(math.round(hrsLeft)) + " hours, expect jumps" : "In " + str.tostring(math.round(hrsLeft / 24.0)) + " days", hrsLeft < 48 ? color.new(#f0b44c, 0) : keyCol)
+    row(21, "Monthly crypto options expiry", isGold ? "n/a for gold" : hrsLeft < 48 ? "In " + str.tostring(math.round(hrsLeft)) + " hours, expect jumps" : "In " + str.tostring(math.round(hrsLeft / 24.0)) + " days", hrsLeft < 48 ? color.new(#f0b44c, 0) : keyCol)
+
+    // big message: when to buy
+    if showMsg and showBO and not na(boE200)
+        fresh = boHeld == 0
+        head = boPos == 1 ? (fresh ? "BUY NOW" : "HOLD") : boPos == -1 ? (fresh ? "SELL NOW" : "DON'T BUY") : "WAIT"
+        hCol = boPos == 1 ? upCol : boPos == -1 ? downCol : flatCol
+        buyTxt = "Next BUY: " + boTF + " candle closes above " + str.tostring(buyAt, format.mintick)
+        body = boPos == 1 ? "Bought at " + str.tostring(boEntry, format.mintick) + " · stop loss " + str.tostring(boStop, format.mintick) : buyTxt
+        msg.cell(0, 0, head + (isGold ? " (unproven on gold)" : ""), text_color = hCol, text_size = size.large)
+        msg.cell(0, 1, body, text_color = txtCol, text_size = size.normal)
