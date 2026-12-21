@@ -1,0 +1,423 @@
+//@version=6
+indicator("Five-Minute Move Radar", shorttitle = "Move Radar", overlay = true, max_lines_count = 300, max_bars_back = 5000)
+
+// Five-Minute Move Radar
+// Built for 1-minute charts. Shows how far price will likely move over the next 1 and 5 candles,
+// whether the market is calm or volatile, a direction lean that grades itself, and 5 projected candles.
+// Decision support only. Short-term direction is close to a coin flip.
+
+// ───── Inputs
+calN     = input.int(2000, "Candles used to calibrate ranges", minval = 300, maxval = 4000)
+memory   = input.float(0.998, "Lean model memory (closer to 1 = longer)", minval = 0.98, maxval = 0.9999, step = 0.0005)
+showProj = input.bool(true, "Show projected candles")
+showCone = input.bool(true, "Show 5-candle range cone")
+showBand = input.bool(false, "Show past forecast band (check how often price stayed inside)")
+posIn    = input.string("Top right", "Panel position", options = ["Top right", "Bottom right", "Top left", "Bottom left"])
+boTF     = input.timeframe("240", "Trend breakout candle size (tested best on 4h)")
+showBO   = input.bool(true, "Show trend breakout signals and trailing stop")
+
+upCol   = color.new(#26a69a, 0)
+downCol = color.new(#ef5350, 0)
+flatCol = color.new(#9aa4b2, 0)
+coneCol = color.new(#5b8cff, 0)
+keyCol  = color.new(#9aa4b2, 0)
+txtCol  = color.new(#e6ebf2, 0)
+
+clip(float x) => math.max(-5.0, math.min(5.0, nz(x)))
+
+// ───── Volatility forecast (variance per candle)
+r   = nz(math.log(close / close[1]))
+r2  = r * r
+pk  = high > low ? math.pow(math.log(high / low), 2) / (4.0 * math.log(2.0)) : 0.0
+var float ew = na
+ew := na(ew) ? r2 : 0.96 * ew + 0.04 * r2
+longV = nz(ta.sma(r2, 240), ew)
+rngV  = nz(ta.sma(pk, 15), ew)
+V   = math.max(0.4 * ew + 0.35 * rngV + 0.25 * longV, 1e-14)
+sig = math.sqrt(V)
+warm = bar_index > 300
+
+// ───── Range calibration: empirical spread of past moves, graded walk-forward
+var z1 = array.new<float>()
+var z5 = array.new<float>()
+var float q68_1 = 1.0
+var float q95_1 = 1.96
+var float q68_5 = 1.0
+var float q95_5 = 1.96
+var int n1 = 0
+var int in68_1 = 0
+var int in95_1 = 0
+var int in68_5 = 0
+var int in95_5 = 0
+
+if barstate.isconfirmed and warm
+    za = math.abs(math.log(close / close[1])) / sig[1]
+    zb = math.abs(math.log(close / close[5])) / (sig[5] * math.sqrt(5.0))
+    if z1.size() >= 300
+        n1 += 1
+        in68_1 += za <= q68_1 ? 1 : 0
+        in95_1 += za <= q95_1 ? 1 : 0
+        in68_5 += zb <= q68_5 ? 1 : 0
+        in95_5 += zb <= q95_5 ? 1 : 0
+    z1.push(za)
+    z5.push(zb)
+    if z1.size() > calN
+        z1.shift()
+    if z5.size() > calN
+        z5.shift()
+    if bar_index % 20 == 0 and z1.size() >= 100
+        q68_1 := z1.percentile_linear_interpolation(68.27)
+        q95_1 := z1.percentile_linear_interpolation(95.0)
+        q68_5 := z5.percentile_linear_interpolation(68.27)
+        q95_5 := z5.percentile_linear_interpolation(95.0)
+
+// ───── Market mood: last 30 candles of movement ranked against the last ~2 days
+rv30 = math.sqrt(ta.sma(r2, 30))
+rp   = nz(ta.percentrank(rv30, 2880), 50.0) / 100.0
+
+// ───── Lean features
+clv    = high > low ? (2 * close - high - low) / (high - low) : 0.0
+vol    = nz(volume)
+vSum5  = math.sum(vol, 5)
+cvSum5 = math.sum(clv * vol, 5)
+flow5  = vSum5 > 0 ? cvSum5 / vSum5 : 0.0
+vSum60 = math.sum(vol, 60)
+pvSum60 = math.sum(hlc3 * vol, 60)
+vwap60 = vSum60 > 0 ? pvSum60 / vSum60 : close
+f1 = clip(r / sig)
+f2 = clip(math.log(close / close[5]) / (sig * math.sqrt(5.0)))
+f3 = clip(math.log(close / close[15]) / (sig * math.sqrt(15.0)))
+f4 = clv
+f5 = flow5
+f6 = clip(math.log(close / vwap60) / (sig * math.sqrt(30.0)))
+
+xAt(int k) =>
+    m = matrix.new<float>(7, 1, 0.0)
+    m.set(0, 0, 1.0)
+    m.set(1, 0, nz(f1[k]))
+    m.set(2, 0, nz(f2[k]))
+    m.set(3, 0, nz(f3[k]))
+    m.set(4, 0, nz(f4[k]))
+    m.set(5, 0, nz(f5[k]))
+    m.set(6, 0, nz(f6[k]))
+    m
+
+x0 = xAt(0)
+x1 = xAt(1)
+x5 = xAt(5)
+y1 = clip(math.log(close / close[1]) / sig[1])
+y5 = clip(math.log(close / close[5]) / (sig[5] * math.sqrt(5.0)))
+
+ridgeL = 0.02 / (1.0 - memory)
+
+update(matrix<float> A, matrix<float> b, matrix<float> x, float y) =>
+    newA = A.mult(memory).sum(x.mult(x.transpose()))
+    newB = b.mult(memory).sum(x.mult(y))
+    [newA, newB]
+
+solveW(matrix<float> A, matrix<float> b) =>
+    R = A.copy()
+    for i = 1 to 6
+        R.set(i, i, R.get(i, i) + ridgeL)
+    R.set(0, 0, R.get(0, 0) + 0.000001)
+    R.inv().mult(b)
+
+pred(matrix<float> w, matrix<float> x) =>
+    nz(w.transpose().mult(x).get(0, 0))
+
+var A1 = matrix.new<float>(7, 7, 0.0)
+var b1 = matrix.new<float>(7, 1, 0.0)
+var A5 = matrix.new<float>(7, 7, 0.0)
+var b5 = matrix.new<float>(7, 1, 0.0)
+var w1 = matrix.new<float>(7, 1, 0.0)
+var w5 = matrix.new<float>(7, 1, 0.0)
+var int nUpd = 0
+
+// learn only from finished candles
+if barstate.isconfirmed and warm
+    [a1n, b1n] = update(A1, b1, x1, y1)
+    A1 := a1n
+    b1 := b1n
+    [a5n, b5n] = update(A5, b5, x5, y5)
+    A5 := a5n
+    b5 := b5n
+    nUpd += 1
+    if nUpd > 50
+        w1 := solveW(A1, b1)
+        w5 := solveW(A5, b5)
+
+p1 = pred(w1, x0)
+p5 = pred(w5, x0)
+
+// ───── Strong-lean threshold (top 25% of recent lean strength)
+var pa1 = array.new<float>()
+var pa5 = array.new<float>()
+var float thr1 = 0.0
+var float thr5 = 0.0
+if barstate.isconfirmed and nUpd > 50
+    pa1.push(math.abs(p1))
+    pa5.push(math.abs(p5))
+    if pa1.size() > 1500
+        pa1.shift()
+    if pa5.size() > 1500
+        pa5.shift()
+    if bar_index % 20 == 0 and pa1.size() > 100
+        thr1 := pa1.percentile_linear_interpolation(75.0)
+        thr5 := pa5.percentile_linear_interpolation(75.0)
+
+// ───── Grade every past lean against what actually happened
+var int g1n = 0
+var int g1h = 0
+var int s1n = 0
+var int s1h = 0
+var int g5n = 0
+var int g5h = 0
+var int s5n = 0
+var int s5h = 0
+if barstate.isconfirmed and nUpd > 500
+    if y1 != 0 and p1[1] != 0
+        ok1 = (p1[1] > 0) == (y1 > 0)
+        g1n += 1
+        g1h += ok1 ? 1 : 0
+        if thr1[1] > 0 and math.abs(p1[1]) >= thr1[1]
+            s1n += 1
+            s1h += ok1 ? 1 : 0
+    if y5 != 0 and p5[5] != 0
+        ok5 = (p5[5] > 0) == (y5 > 0)
+        g5n += 1
+        g5h += ok5 ? 1 : 0
+        if thr5[5] > 0 and math.abs(p5[5]) >= thr5[5]
+            s5n += 1
+            s5h += ok5 ? 1 : 0
+
+rate(int h, int n) => n > 0 ? h / float(n) : na
+ci(float p, int n) => n > 0 ? 1.96 * math.sqrt(p * (1.0 - p) / n) : na
+
+bullProb(float p, float thr, float sRate, float gRate) =>
+    strong = thr > 0 and math.abs(p) >= thr
+    right = strong and not na(sRate) ? sRate : nz(gRate, 0.5)
+    pc = math.max(0.5, right)
+    p > 0 ? pc : 1.0 - pc
+
+callTxt(float pb) => pb >= 0.52 ? "Bullish" : pb <= 0.48 ? "Bearish" : "Toss-up"
+callCol(float pb) => pb >= 0.52 ? upCol : pb <= 0.48 ? downCol : flatCol
+pctTxt(float x, string f) => str.tostring(x * 100.0, f) + "%"
+
+// ───── Context: Deribit DVOL (BTC, ETH) and Binance perpetual open interest
+base    = syminfo.basecurrency
+isBE    = base == "BTC" or base == "ETH"
+dvolSym = base == "ETH" ? "DERIBIT:ETHDVOL" : "DERIBIT:DVOL"
+dvol    = request.security(dvolSym, "1", close, ignore_invalid_symbol = true)
+oiSym   = "BINANCE:" + base + "USDT.P_OI"
+oiChg   = request.security(oiSym, "5", close / close[12] - 1.0, ignore_invalid_symbol = true)
+
+// ───── Past forecast band, shifted forward so you can see if price stayed inside
+bandUp = close * math.exp(q68_5 * sig * math.sqrt(5.0))
+bandDn = close * math.exp(-q68_5 * sig * math.sqrt(5.0))
+plot(showBand and warm ? bandUp : na, "Forecast band upper (68%)", color.new(coneCol, 55), 1, offset = 5)
+plot(showBand and warm ? bandDn : na, "Forecast band lower (68%)", color.new(coneCol, 55), 1, offset = 5)
+
+// ───── Trend breakout (same rules as the Move Radar website)
+// Buy: close above the highest high of the previous 20 candles while above the 200 EMA.
+// Sell: close below the lowest low of the previous 20 while below the 200 EMA.
+// Stop starts 3.5 ATR away on 4h or bigger candles (2.5 ATR on smaller ones) and trails behind each close. No fixed target.
+boMult = timeframe.in_seconds(boTF) >= 14400 ? 3.5 : 2.5
+boCalc() =>
+    var int bp = 0
+    var float be = na
+    var float bs = na
+    var int held = 0
+    e200 = ta.ema(close, 200)
+    a14  = ta.atr(14)
+    hh   = ta.highest(high, 20)[1]
+    ll   = ta.lowest(low, 20)[1]
+    bool exited = false
+    if bp == 1 and low <= bs
+        bp := 0
+        exited := true
+    else if bp == -1 and high >= bs
+        bp := 0
+        exited := true
+    else if bp == 1
+        bs := math.max(bs, close - boMult * a14)
+    else if bp == -1
+        bs := math.min(bs, close + boMult * a14)
+    held := bp != 0 ? held + 1 : 0
+    if held >= 200
+        bp := 0
+        held := 0
+        exited := true
+    if bp == 0 and not exited and not na(e200) and not na(hh)
+        if close > hh and close > e200
+            bp := 1
+            be := close
+            bs := close - boMult * a14
+        else if close < ll and close < e200
+            bp := -1
+            be := close
+            bs := close + boMult * a14
+    // return the previous (closed) candle's values; with lookahead_on this is the standard non-repainting pattern
+    [bp[1], be[1], bs[1], hh[1], ll[1], e200[1], a14[1]]
+
+// values of the last CLOSED breakout candle, so signals never repaint
+[boPos, boEntry, boStop, boHH, boLL, boE200, boAtr] = request.security(syminfo.tickerid, boTF, boCalc(), lookahead = barmerge.lookahead_on)
+boBuy    = boPos == 1 and boPos[1] != 1
+boSell   = boPos == -1 and boPos[1] != -1
+plotshape(showBO and boBuy, "Breakout BUY", shape.labelup, location.belowbar, upCol, text = "BUY", textcolor = color.white, size = size.small)
+plotshape(showBO and boSell, "Breakout SELL", shape.labeldown, location.abovebar, downCol, text = "SELL", textcolor = color.white, size = size.small)
+plot(showBO and boPos != 0 ? boStop : na, "Breakout trailing stop", boPos == 1 ? downCol : upCol, 2, plot.style_linebr)
+
+// BTC dominance (TradingView index), daily, with 7-day change
+btcD   = request.security("CRYPTOCAP:BTC.D", "D", close, ignore_invalid_symbol = true)
+btcD7  = request.security("CRYPTOCAP:BTC.D", "D", close[7], ignore_invalid_symbol = true)
+
+// ───── Bigger picture from closed daily candles: long-term trend, 1-year high, volatility ranked against the past year
+bigCalc() =>
+    lr  = math.log(close / close[1])
+    rvD = ta.stdev(lr, 14)
+    rk  = ta.percentrank(rvD, 365)
+    ma  = ta.sma(close, 200)
+    hi  = ta.highest(high, 365)
+    [rk[1], ma[1], hi[1]]
+[volRank, ma200D, hi1y] = request.security(syminfo.tickerid, "D", bigCalc(), lookahead = barmerge.lookahead_on)
+
+// Deribit monthly options expire at 08:00 UTC on the last Friday of the month
+lastFriday(int y, int m) =>
+    ny = m == 12 ? y + 1 : y
+    nm = m == 12 ? 1 : m + 1
+    lastDay = timestamp("UTC", ny, nm, 1, 8, 0) - 86400000
+    lastDay - ((dayofweek(lastDay, "UTC") + 1) % 7) * 86400000
+
+// ───── Alerts (can also feed a webhook later)
+volNow   = rp > 0.75
+calmNow  = rp < 0.35
+strongUp = thr5 > 0 and p5 >= thr5
+strongDn = thr5 > 0 and p5 <= -thr5
+alertcondition(volNow and not volNow[1], "Turned volatile", "Move Radar: {{ticker}} turned volatile")
+alertcondition(calmNow and not calmNow[1], "Turned calm", "Move Radar: {{ticker}} turned calm")
+alertcondition(strongUp and not strongUp[1], "Strong up lean", "Move Radar: {{ticker}} strong up lean for the next 5 candles")
+alertcondition(strongDn and not strongDn[1], "Strong down lean", "Move Radar: {{ticker}} strong down lean for the next 5 candles")
+alertcondition(boBuy, "Trend breakout BUY", "Move Radar: {{ticker}} trend breakout BUY")
+alertcondition(boSell, "Trend breakout SELL", "Move Radar: {{ticker}} trend breakout SELL")
+alertcondition(boPos[1] != 0 and boPos == 0, "Trend breakout stop hit", "Move Radar: {{ticker}} trend breakout trailing stop hit")
+
+// ───── Drawing: panel, cone and projected candles (last candle only)
+pos = posIn == "Top right" ? position.top_right : posIn == "Bottom right" ? position.bottom_right : posIn == "Top left" ? position.top_left : position.bottom_left
+var table panel = table.new(pos, 2, 22, bgcolor = color.new(#0f1620, 10), border_color = color.new(#2a3442, 0), border_width = 1, frame_color = color.new(#2a3442, 0), frame_width = 1)
+var line[] drawn = array.new<line>()
+
+row(int i, string k, string v, color vc) =>
+    panel.cell(0, i, k, text_color = keyCol, text_halign = text.align_left, text_size = size.small)
+    panel.cell(1, i, v, text_color = vc, text_halign = text.align_right, text_size = size.small)
+
+if barstate.islast
+    for l in drawn
+        l.delete()
+    drawn.clear()
+
+    s1 = sig
+    s5 = sig * math.sqrt(5.0)
+    a1 = q68_1 * s1
+    a5 = q68_5 * s5
+    w95 = q95_5 * s5
+
+    // cone
+    if showCone and warm
+        float pu68 = close
+        float pd68 = close
+        float pu95 = close
+        float pd95 = close
+        for k = 1 to 5
+            sk = sig * math.sqrt(float(k))
+            nu68 = close * math.exp(q68_5 * sk)
+            nd68 = close * math.exp(-q68_5 * sk)
+            nu95 = close * math.exp(q95_5 * sk)
+            nd95 = close * math.exp(-q95_5 * sk)
+            drawn.push(line.new(bar_index + k - 1, pu68, bar_index + k, nu68, color = color.new(coneCol, 15), width = 2))
+            drawn.push(line.new(bar_index + k - 1, pd68, bar_index + k, nd68, color = color.new(coneCol, 15), width = 2))
+            drawn.push(line.new(bar_index + k - 1, pu95, bar_index + k, nu95, color = color.new(coneCol, 55), width = 1, style = line.style_dashed))
+            drawn.push(line.new(bar_index + k - 1, pd95, bar_index + k, nd95, color = color.new(coneCol, 55), width = 1, style = line.style_dashed))
+            pu68 := nu68
+            pd68 := nd68
+            pu95 := nu95
+            pd95 := nd95
+
+    // projected candles
+    score5 = thr5 > 0 ? p5 / thr5 : 0.0
+    drift  = math.abs(score5) >= 1 ? p5 * sig * math.sqrt(5.0) / 5.0 : 0.0
+    pcol   = drift > 0 ? upCol : drift < 0 ? downCol : flatCol
+    if showProj and warm
+        float o = close
+        for k = 1 to 5
+            c = o * math.exp(drift)
+            wk = q68_1 * sig * 0.7
+            hiP = math.max(o, c) * math.exp(wk)
+            loP = math.min(o, c) * math.exp(-wk)
+            tr = 20 + k * 12
+            bodyTop = math.max(o, c)
+            bodyBot = math.min(o, c)
+            if bodyTop - bodyBot < syminfo.mintick
+                bodyTop += syminfo.mintick
+            drawn.push(line.new(bar_index + k, loP, bar_index + k, hiP, color = color.new(pcol, tr), width = 1))
+            drawn.push(line.new(bar_index + k, bodyBot, bar_index + k, bodyTop, color = color.new(pcol, tr), width = 6))
+            o := c
+
+    // panel
+    mood    = rp < 0.35 ? "Calm" : rp > 0.75 ? "Volatile" : "Normal"
+    moodCol = rp < 0.35 ? color.new(#5aa9e6, 0) : rp > 0.75 ? color.new(#f0b44c, 0) : flatCol
+    sr1 = rate(s1h, s1n)
+    gr1 = rate(g1h, g1n)
+    sr5 = rate(s5h, s5n)
+    gr5 = rate(g5h, g5n)
+    pb1 = bullProb(p1, thr1, sr1, gr1)
+    pb5 = bullProb(p5, thr5, sr5, gr5)
+    proven = not na(sr5) and s5n >= 30 and sr5 - ci(sr5, s5n) > 0.5
+    verdict = proven ? "Yes, modestly" : (not na(sr5) and sr5 > 0.5) ? "Not proven" : na(sr5) ? "Still learning" : "No"
+    vCol = proven ? upCol : (not na(sr5) and sr5 > 0.5) ? color.new(#f0b44c, 0) : downCol
+    liveBull = close >= open
+    tfTxt = timeframe.period + " chart"
+
+    panel.cell(0, 0, "Move Radar · " + syminfo.ticker, text_color = txtCol, text_halign = text.align_left, text_size = size.normal)
+    panel.cell(1, 0, tfTxt, text_color = keyCol, text_halign = text.align_right, text_size = size.small)
+    row(1, "Market mood", mood + " · " + str.tostring(math.round(rp * 100)) + "th pct", moodCol)
+    row(2, "Next candle, likely (2 in 3)", "± " + str.tostring(close * (math.exp(a1) - 1.0), format.mintick) + "  (" + pctTxt(a1, "0.000") + ")", txtCol)
+    row(3, "Next 5 candles, likely (2 in 3)", "± " + str.tostring(close * (math.exp(a5) - 1.0), format.mintick) + "  (" + pctTxt(a5, "0.000") + ")", txtCol)
+    row(4, "Next 5 candles, wide (19 in 20)", str.tostring(close * math.exp(-w95), format.mintick) + " – " + str.tostring(close * math.exp(w95), format.mintick), txtCol)
+    row(5, "Live candle", (liveBull ? "Bullish so far" : "Bearish so far") + " · flips at " + str.tostring(open, format.mintick), liveBull ? upCol : downCol)
+    row(6, "Next candle", callTxt(pb1) + " · " + pctTxt(pb1, "0") + " bullish", callCol(pb1))
+    row(7, "Next 5 candles", callTxt(pb5) + " · " + pctTxt(pb5, "0") + " bullish", callCol(pb5))
+    row(8, "Strong 5-candle leans right", na(sr5) ? "Still learning" : pctTxt(sr5, "0.0") + " ±" + str.tostring(ci(sr5, s5n) * 100, "0.0") + " (" + str.tostring(s5n) + " times)", txtCol)
+    row(9, "Beats a coin flip?", verdict, vCol)
+    row(10, "Range check (target 68% / 95%)", n1 > 0 ? "1c " + pctTxt(in68_1 / float(n1), "0") + "/" + pctTxt(in95_1 / float(n1), "0") + " · 5c " + pctTxt(in68_5 / float(n1), "0") + "/" + pctTxt(in95_5 / float(n1), "0") : "Still learning", txtCol)
+    row(11, "Options vol (DVOL)", isBE and not na(dvol) ? str.tostring(dvol, "0.0") + " · 5m ± " + pctTxt(dvol / 100.0 / math.sqrt(525600.0) * math.sqrt(5.0), "0.000") : "n/a for this coin", txtCol)
+    row(12, "Open interest, 1 hour", na(oiChg) ? "n/a" : (oiChg >= 0 ? "+" : "") + pctTxt(oiChg, "0.00"), na(oiChg) ? keyCol : oiChg >= 0 ? upCol : downCol)
+    glyph = drift > 0 ? "▲ ▲ ▲ ▲ ▲" : drift < 0 ? "▼ ▼ ▼ ▼ ▼" : "■ ■ ■ ■ ■"
+    projTxt = drift > 0 ? "Leaning up" : drift < 0 ? "Leaning down" : "Sideways / toss-up"
+    projClose = close * math.exp(5.0 * drift)
+    row(13, "Projected next 5 candles", glyph + "  " + projTxt, pcol)
+    row(14, "Projected close in 5 candles", str.tostring(projClose, format.mintick) + "  (likely " + str.tostring(close * math.exp(-a5), format.mintick) + " – " + str.tostring(close * math.exp(a5), format.mintick) + ")", pcol)
+    boLbl = "Trend breakout (" + boTF + ")"
+    if na(boE200)
+        row(15, boLbl, "Not enough history", keyCol)
+    else if boPos != 0
+        boRes = boPos * (close / boEntry - 1.0)
+        row(15, boLbl, (boPos == 1 ? "LONG" : "SHORT") + " from " + str.tostring(boEntry, format.mintick) + " · " + (boRes >= 0 ? "+" : "") + pctTxt(boRes, "0.00"), boPos == 1 ? upCol : downCol)
+        row(16, "Breakout stop loss (trailing)", str.tostring(boStop, format.mintick), downCol)
+    else
+        row(15, boLbl, "WAIT · no breakout", flatCol)
+        row(16, "Next trigger", close > boE200 ? "Buy on close above " + str.tostring(boHH, format.mintick) : "Sell on close below " + str.tostring(boLL, format.mintick), keyCol)
+    row(17, "Bitcoin dominance", na(btcD) ? "n/a" : str.tostring(btcD, "0.0") + "%" + (na(btcD7) ? "" : " · 7d " + (btcD - btcD7 >= 0 ? "+" : "") + str.tostring(btcD - btcD7, "0.0")), txtCol)
+    if na(ma200D)
+        row(18, "Long-term trend (200-day)", "Not enough history", keyCol)
+    else
+        bigUp = close > ma200D
+        row(18, "Long-term trend (200-day)", (bigUp ? "Up" : "Down") + (na(hi1y) ? "" : " · " + pctTxt(math.max(0.0, 1.0 - close / hi1y), "0") + " under 1-year high"), bigUp ? upCol : downCol)
+    row(19, "Daily swings vs past year", na(volRank) ? "Not enough history" : (volRank > 80 ? "Much bigger" : volRank < 20 ? "Smaller" : "Usual size") + " · " + str.tostring(math.round(volRank)) + "th pct", na(volRank) ? keyCol : volRank > 80 ? color.new(#f0b44c, 0) : txtCol)
+    stopGap = boMult * boAtr / close
+    row(20, "Position size for 1% risk", na(stopGap) or stopGap <= 0 ? "n/a" : str.tostring(math.round(1.0 / stopGap)) + "% of account (stop " + pctTxt(stopGap, "0.0") + " away)", txtCol)
+    yNow = year(timenow, "UTC")
+    mNow = month(timenow, "UTC")
+    expThis = lastFriday(yNow, mNow)
+    expNext = lastFriday(mNow == 12 ? yNow + 1 : yNow, mNow == 12 ? 1 : mNow + 1)
+    hrsLeft = ((expThis > timenow ? expThis : expNext) - timenow) / 3600000.0
+    row(21, "Monthly options expiry", hrsLeft < 48 ? "In " + str.tostring(math.round(hrsLeft)) + " hours, expect jumps" : "In " + str.tostring(math.round(hrsLeft / 24.0)) + " days", hrsLeft < 48 ? color.new(#f0b44c, 0) : keyCol)
